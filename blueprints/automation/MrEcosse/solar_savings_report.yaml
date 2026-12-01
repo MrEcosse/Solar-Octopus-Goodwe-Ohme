@@ -1,0 +1,585 @@
+blueprint:
+  name: Solar, battery and tariff savings report
+  author: MrEcosse
+  description: >
+    Works out how much your solar, battery and cheap-rate tariff save you compared
+    with buying all your electricity at a standard flat rate, for yesterday and the
+    last 7, 30 and 365 days, plus how self-sufficient the house was.
+
+
+    **How it's calculated (per day, from long-term statistics)**
+
+    * House use = grid import + solar + battery out − export − battery in
+
+    * What it would have cost = house use × standard rate
+
+    * What it actually cost = Energy dashboard import cost − export payments
+
+    * Saving = the difference (includes cheap-rate car charging and export income;
+    standing charges are left out)
+
+    * Self-sufficiency = share of house use not bought from the grid
+
+
+    **Extra storage analysis (last 30 days, hourly):** finds the peak-rate power you
+    bought while the battery was already at its reserve — what more storage would have
+    covered — and estimates the yearly saving and payback for 2.5, 5, 7.5 and 10 kWh
+    more usable storage. It also counts days where unused (exported) solar could have
+    covered everything you bought. Run it through the seasons: winter shows the
+    cheap-rate shifting value, summer shows the route to 100% self-sufficiency.
+    Optionally record the result in a Number helper to see it change over the year.
+
+
+    Runs every night after midnight, or tap Run on the automation for a report now.
+    Results go into a notification and, optionally, four Number helpers for a
+    dashboard.
+
+
+    **Needs:** the Energy dashboard set up with "Use an entity with current price"
+    pointing at the Octopus Energy current rate sensor, which creates the import cost
+    sensor this uses (e.g. sensor.<your import sensor>_cost).
+  domain: automation
+  source_url: https://github.com/MrEcosse/Solar-Octopus-Goodwe-Ohme/blob/main/blueprints/automation/MrEcosse/solar_savings_report.yaml
+  homeassistant:
+    min_version: "2025.1.0"
+  input:
+    energy_section:
+      name: Energy dashboard sensors
+      icon: mdi:chart-bar
+      description: Pick the same sensors you use in Settings > Dashboards > Energy.
+      input:
+        grid_import:
+          name: Grid import energy
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        grid_export:
+          name: Grid export energy
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        solar_energy:
+          name: Solar production energy (all inverters)
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        battery_out:
+          name: Battery discharge energy
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        battery_in:
+          name: Battery charge energy
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+
+    diversion_section:
+      name: Solar diversion (optional)
+      icon: mdi:water-boiler
+      collapsed: true
+      input:
+        diverted_energy:
+          name: Solar diversion loads
+          description: >
+            Energy sensors for loads that only run on surplus solar (e.g. immersion
+            heaters). Taken out of house use and reported separately.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        diverted_value:
+          name: Value of diverted energy
+          description: >
+            What that heat would otherwise have cost, e.g. your gas unit rate ÷ boiler
+            efficiency (about 6–8p). 0 to just report the kWh.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 50
+              step: 0.1
+              unit_of_measurement: p/kWh
+              mode: box
+
+    cost_section:
+      name: Costs
+      icon: mdi:currency-gbp
+      input:
+        import_cost:
+          name: Import cost
+          description: >
+            The Energy dashboard's cost sensor for your grid import
+            (sensor.<import sensor>_cost), which uses the Octopus current rate.
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: monetary
+        export_compensation:
+          name: Export payments
+          description: >
+            The Energy dashboard's compensation sensor for export
+            (sensor.<export sensor>_compensation). It exists when the Energy dashboard
+            uses the Octopus export rate entity as the export price.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: monetary
+        standard_rate:
+          name: Standard rate to compare against
+          description: A flat unit rate, e.g. your region's standard variable tariff.
+          default: 27
+          selector:
+            number:
+              min: 1
+              max: 100
+              step: 0.01
+              unit_of_measurement: p/kWh
+              mode: box
+        run_time:
+          name: Run at
+          default: "00:15:00"
+          selector:
+            time: {}
+
+    storage_section:
+      name: Extra storage analysis
+      icon: mdi:battery-plus
+      input:
+        battery_soc:
+          name: Battery state of charge
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                device_class: battery
+        normal_dod:
+          name: Normal depth of discharge
+          description: >
+            The "normal depth of discharge" helper from the smart charge blueprint
+            (or the inverter's DoD). Reserve = 100 − this.
+          selector:
+            entity:
+              filter:
+                domain:
+                  - input_number
+                  - number
+        peak_threshold:
+          name: Peak rate threshold
+          description: Hours you paid more than this per kWh count as peak.
+          default: 15
+          selector:
+            number:
+              min: 1
+              max: 100
+              step: 0.5
+              unit_of_measurement: p/kWh
+        battery_price:
+          name: Battery price per kWh (nominal)
+          description: e.g. a 4.8 kWh US5000-1C at about £860 inc VAT ≈ £180/kWh.
+          default: 180
+          selector:
+            number:
+              min: 50
+              max: 1000
+              unit_of_measurement: £/kWh
+              mode: box
+        round_trip_efficiency:
+          name: Battery round-trip efficiency
+          default: 0.85
+          selector:
+            number:
+              min: 0.6
+              max: 1
+              step: 0.01
+
+    notify_section:
+      name: Notifications
+      icon: mdi:bell-outline
+      input:
+        notify_ha:
+          name: Home Assistant notification
+          description: Full report in the Home Assistant notifications (bell).
+          default: true
+          selector:
+            boolean: {}
+        notify_devices:
+          name: Phones / devices (optional)
+          description: Short summary pushed to these Home Assistant companion app devices.
+          default: []
+          selector:
+            device:
+              multiple: true
+              filter:
+                integration: mobile_app
+
+    display_section:
+      name: Dashboard helpers (optional)
+      icon: mdi:view-dashboard
+      collapsed: true
+      input:
+        saving_day:
+          name: Yesterday's saving (£)
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: input_number
+        saving_week:
+          name: Last 7 days saving (£)
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: input_number
+        saving_month:
+          name: Last 30 days saving (£)
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: input_number
+        saving_year:
+          name: Last 365 days saving (£)
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: input_number
+        avoidable_peak:
+          name: Peak import storage could have avoided, last 30 days (kWh)
+          description: Track this over the year in its history graph.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: input_number
+
+mode: single
+
+triggers:
+  - trigger: time
+    at: !input run_time
+    id: scheduled
+  # Catch up if Home Assistant was down at the scheduled time
+  - trigger: homeassistant
+    event: start
+    id: restart
+
+conditions:
+  - condition: template
+    value_template: >
+      {% if trigger is defined and trigger.id == 'restart' %}
+        {% set last = this.attributes.last_triggered %}
+        {{ now() > today_at(run_time)
+           and (last is none or as_datetime(last) < today_at(run_time)) }}
+      {% else %}true{% endif %}
+
+trigger_variables:
+  run_time: !input run_time
+
+variables:
+  notify_ha: !input notify_ha
+  notify_devices: !input notify_devices
+  grid_import: !input grid_import
+  grid_export: !input grid_export
+  solar_energy: !input solar_energy
+  battery_out: !input battery_out
+  battery_in: !input battery_in
+  import_cost: !input import_cost
+  diverted_energy: !input diverted_energy
+  diverted_value: !input diverted_value
+  export_compensation: !input export_compensation
+  standard_rate: !input standard_rate
+  saving_day: !input saving_day
+  saving_week: !input saving_week
+  saving_month: !input saving_month
+  saving_year: !input saving_year
+  battery_soc: !input battery_soc
+  normal_dod: !input normal_dod
+  peak_threshold: !input peak_threshold
+  battery_price: !input battery_price
+  rt_eff: !input round_trip_efficiency
+  avoidable_peak: !input avoidable_peak
+  # role of each sensor: +1 / -1 adds to or takes from house use; cost/comp are money
+  roles: >
+    {% set ns = namespace(d={}) %}
+    {% for e in grid_import %}{% set ns.d = dict(ns.d, **{e: 'imp'}) %}{% endfor %}
+    {% for e in solar_energy %}{% set ns.d = dict(ns.d, **{e: 'sol'}) %}{% endfor %}
+    {% for e in battery_out %}{% set ns.d = dict(ns.d, **{e: 'bout'}) %}{% endfor %}
+    {% for e in grid_export %}{% set ns.d = dict(ns.d, **{e: 'exp'}) %}{% endfor %}
+    {% for e in battery_in %}{% set ns.d = dict(ns.d, **{e: 'bin'}) %}{% endfor %}
+    {% for e in import_cost %}{% set ns.d = dict(ns.d, **{e: 'cost'}) %}{% endfor %}
+    {% for e in export_compensation %}{% set ns.d = dict(ns.d, **{e: 'comp'}) %}{% endfor %}
+    {% for e in diverted_energy %}{% set ns.d = dict(ns.d, **{e: 'div'}) %}{% endfor %}
+    {{ ns.d }}
+  today_start: "{{ today_at('00:00').isoformat() }}"
+
+actions:
+  - action: recorder.get_statistics
+    data:
+      statistic_ids: "{{ roles.keys() | list }}"
+      start_time: "{{ (today_at('00:00') - timedelta(days=365)).isoformat() }}"
+      end_time: "{{ today_start }}"
+      period: day
+      types:
+        - change
+      units:
+        energy: kWh
+    response_variable: st
+
+  - variables:
+      # Per-day totals, keyed by date
+      days: >
+        {% set ns = namespace(d={}) %}
+        {% for sid, role in roles.items() %}
+          {% for row in st.statistics.get(sid, []) %}
+            {% set day = as_local(as_datetime(row.start) if row.start is string else row.start).strftime('%Y-%m-%d') %}
+            {% set cur = ns.d.get(day, {'imp': 0, 'sol': 0, 'bout': 0, 'exp': 0, 'bin': 0, 'cost': 0, 'comp': 0, 'div': 0}) %}
+            {% set cur = dict(cur, **{role: cur[role] + (row.change | float(0))}) %}
+            {% set ns.d = dict(ns.d, **{day: cur}) %}
+          {% endfor %}
+        {% endfor %}
+        {{ ns.d }}
+      report: >
+        {% set rate = standard_rate / 100 %}
+        {% set dates = days.keys() | list | sort(reverse=true) %}
+        {% set out = namespace(r={}) %}
+        {% for label, n in [('day', 1), ('week', 7), ('month', 30), ('year', 365)] %}
+          {% set ns = namespace(house=0, imp=0, sol=0, exp=0, div=0, base=0, actual=0, days=0) %}
+          {% for d in dates[:n] %}
+            {% set v = days[d] %}
+            {% set house = [v.imp + v.sol + v.bout - v.exp - v.bin - v.div, 0] | max %}
+            {% set ns.div = ns.div + v.div %}
+            {% set ns.house = ns.house + house %}
+            {% set ns.imp = ns.imp + v.imp %}
+            {% set ns.sol = ns.sol + v.sol %}
+            {% set ns.exp = ns.exp + v.exp %}
+            {% set ns.base = ns.base + house * rate %}
+            {% set ns.actual = ns.actual + v.cost - v.comp - v.div * diverted_value / 100 %}
+            {% set ns.days = ns.days + 1 %}
+          {% endfor %}
+          {% set out.r = dict(out.r, **{label: {
+              'days': ns.days,
+              'house': ns.house | round(1),
+              'import': ns.imp | round(1),
+              'solar': ns.sol | round(1),
+              'export': ns.exp | round(1),
+              'diverted': ns.div | round(1),
+              'would_cost': ns.base | round(2),
+              'cost': ns.actual | round(2),
+              'saving': (ns.base - ns.actual) | round(2),
+              'self_suff': ((1 - ns.imp / ns.house) * 100) | round(0) | int if ns.house > 0 else 0}}) %}
+        {% endfor %}
+        {{ out.r }}
+
+  # ---- Hourly data for the last 30 days: import, cost and battery SOC ----
+  - action: recorder.get_statistics
+    data:
+      statistic_ids: "{{ grid_import + import_cost + [battery_soc] }}"
+      start_time: "{{ (today_at('00:00') - timedelta(days=30)).isoformat() }}"
+      end_time: "{{ today_start }}"
+      period: hour
+      types:
+        - change
+        - min
+      units:
+        energy: kWh
+    response_variable: hourly
+
+  - variables:
+      storage: >
+        {% set reserve = 100 - (states(normal_dod) | float(80)) %}
+        {% set ns = namespace(imp={}, cost={}, soc={}) %}
+        {% for sid in grid_import %}{% for r in hourly.statistics.get(sid, []) %}
+          {% set k = r.start | string %}
+          {% set ns.imp = dict(ns.imp, **{k: ns.imp.get(k, 0) + (r.change | float(0))}) %}
+        {% endfor %}{% endfor %}
+        {% for sid in import_cost %}{% for r in hourly.statistics.get(sid, []) %}
+          {% set k = r.start | string %}
+          {% set ns.cost = dict(ns.cost, **{k: ns.cost.get(k, 0) + (r.change | float(0))}) %}
+        {% endfor %}{% endfor %}
+        {% for r in hourly.statistics.get(battery_soc, []) %}
+          {% if r.min is defined and r.min is not none %}
+            {% set ns.soc = dict(ns.soc, **{r.start | string: r.min | float}) %}
+          {% endif %}
+        {% endfor %}
+        {% set a = namespace(by_day={}, pk_kwh=0, pk_cost=0, ch_kwh=0, ch_cost=0, empty_kwh=0) %}
+        {% for k, kwh in ns.imp.items() %}
+          {% set c = ns.cost.get(k, 0) %}
+          {% if kwh > 0.05 %}
+            {% if c / kwh > peak_threshold / 100 %}
+              {% set a.pk_kwh = a.pk_kwh + kwh %}{% set a.pk_cost = a.pk_cost + c %}
+              {% if ns.soc.get(k, 100) <= reserve + 2 %}
+                {% set day = as_local(as_datetime(k)).strftime('%Y-%m-%d') %}
+                {% set a.by_day = dict(a.by_day, **{day: a.by_day.get(day, 0) + kwh}) %}
+                {% set a.empty_kwh = a.empty_kwh + kwh %}
+              {% endif %}
+            {% else %}
+              {% set a.ch_kwh = a.ch_kwh + kwh %}{% set a.ch_cost = a.ch_cost + c %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+        {% set ndays = ([ns.imp | count / 24, 1] | max) | round(0) %}
+        {% set peak_p = a.pk_cost / a.pk_kwh if a.pk_kwh > 0 else 0 %}
+        {% set cheap_p = a.ch_cost / a.ch_kwh if a.ch_kwh > 0 else 0 %}
+        {% set usable_frac = (100 - reserve) / 100 %}
+        {# Export rate: stored solar costs the export payment you give up #}
+        {% set e = namespace(kwh=0, gbp=0) %}
+        {% for d in (days.keys() | list | sort(reverse=true))[:ndays | int] %}
+          {% set e.kwh = e.kwh + days[d].exp %}{% set e.gbp = e.gbp + days[d].comp %}
+        {% endfor %}
+        {% set export_p = e.gbp / e.kwh if e.kwh > 0 else 0 %}
+        {% set out = namespace(opts=[]) %}
+        {% for extra in [2.5, 5, 7.5, 10] %}
+          {% set o = namespace(kwh=0) %}
+          {% set o = namespace(kwh=0, gbp=0) %}
+          {% for d, v in a.by_day.items() %}
+            {% set covered = [v, extra] | min %}
+            {% set needed_in = covered / rt_eff %}
+            {# fill from whichever is cheaper: exported solar (lost export payment,
+               limited to that day's export) or the cheap rate #}
+            {% if export_p < cheap_p %}
+              {% set from_solar = [needed_in, days.get(d, {}).get('exp', 0)] | min %}
+            {% else %}
+              {% set from_solar = 0 %}
+            {% endif %}
+            {% set charge_cost = from_solar * export_p + (needed_in - from_solar) * cheap_p %}
+            {% set o.kwh = o.kwh + covered %}
+            {% set o.gbp = o.gbp + covered * peak_p - charge_cost %}
+          {% endfor %}
+          {% set saving = o.gbp %}
+          {% set yearly = saving * 365 / ndays %}
+          {% set cost = extra / usable_frac * battery_price %}
+          {% set out.opts = out.opts + [{'extra': extra, 'kwh': o.kwh | round(1),
+              'yearly': yearly | round(0) | int, 'cost': cost | round(0) | int,
+              'payback': (cost / yearly) | round(1) if yearly > 0 else none}] %}
+        {% endfor %}
+        {# Days that could have been 100% solar: exported enough to cover all imports #}
+        {% set s = namespace(n=0, need=[]) %}
+        {% for d in (days.keys() | list | sort(reverse=true))[:ndays | int] %}
+          {% set v = days[d] %}
+          {% if v.imp > 0 and v.exp * rt_eff >= v.imp %}
+            {% set s.n = s.n + 1 %}{% set s.need = s.need + [v.imp] %}
+          {% endif %}
+        {% endfor %}
+        {{ {'days': ndays | int, 'reserve': reserve | round(0) | int,
+            'peak_kwh': a.pk_kwh | round(1), 'empty_kwh': a.empty_kwh | round(1),
+            'empty_days': a.by_day | count,
+            'peak_p': (peak_p * 100) | round(1), 'cheap_p': (cheap_p * 100) | round(1),
+            'export_p': (export_p * 100) | round(1),
+            'opts': out.opts,
+            'solar_days': s.n, 'solar_need': (s.need | max) | round(1) if s.n > 0 else 0} }}
+
+  - if:
+      - condition: template
+        value_template: "{{ avoidable_peak != '' }}"
+    then:
+      - action: input_number.set_value
+        target:
+          entity_id: "{{ avoidable_peak }}"
+        data:
+          value: "{{ storage.empty_kwh }}"
+
+  - repeat:
+      for_each: >
+        {{ [['day', saving_day], ['week', saving_week],
+            ['month', saving_month], ['year', saving_year]] }}
+      sequence:
+        - if:
+            - condition: template
+              value_template: "{{ repeat.item[1] != '' and report[repeat.item[0]].days > 0 }}"
+          then:
+            - action: input_number.set_value
+              target:
+                entity_id: "{{ repeat.item[1] }}"
+              data:
+                value: "{{ report[repeat.item[0]].saving }}"
+
+  - if:
+      - condition: template
+        value_template: "{{ notify_ha }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: solar_savings_report
+          title: Solar & tariff savings
+          message: >
+            {% set ns = namespace(lines=[]) %}
+            {% set want = {'day': 1, 'week': 7, 'month': 30, 'year': 365} %}
+            {% for label, key in [('Yesterday', 'day'), ('Last 7 days', 'week'), ('Last 30 days', 'month'), ('Last 365 days', 'year')] %}
+              {% set r = report[key] %}
+              {% set note = ' (' ~ r.days ~ ' days of data)' if r.days < want[key] else '' %}
+              {% set ns.lines = ns.lines + ['**' ~ label ~ '**' ~ note ~ ': saved £' ~ '%.2f' | format(r.saving)
+                 ~ ' (would have cost £' ~ '%.2f' | format(r.would_cost) ~ ', cost £' ~ '%.2f' | format(r.cost) ~ ')'
+                 ~ ' · ' ~ r.self_suff ~ '% self-sufficient · used ' ~ r.house ~ ' kWh, bought ' ~ r.import
+                 ~ ', solar ' ~ r.solar ~ ', exported ' ~ r.export
+                 ~ (', diverted to hot water ' ~ r.diverted if r.diverted > 0 else '')] %}
+            {% endfor %}
+            {% set y = report.year %}
+            {% if 0 < y.days < 365 %}
+              {% set ns.lines = ns.lines + ['Projected yearly saving: about £' ~ '%.0f' | format(y.saving / y.days * 365)] %}
+            {% endif %}
+            {% set ns.lines = ns.lines + ['Compared with a flat ' ~ standard_rate ~ 'p/kWh. Standing charges not included.'
+               ~ (' Diverted hot water valued at ' ~ diverted_value ~ 'p/kWh.' if diverted_value > 0 and diverted_energy | count > 0 else '')] %}
+            {% set g = storage %}
+            {% set ns.lines = ns.lines + ['**Extra storage (last ' ~ g.days ~ ' days)**: bought ' ~ g.peak_kwh
+               ~ ' kWh at peak (avg ' ~ g.peak_p ~ 'p, cheap rate avg ' ~ g.cheap_p ~ 'p, export avg '
+               ~ g.export_p ~ 'p), of which '
+               ~ g.empty_kwh ~ ' kWh on ' ~ g.empty_days ~ ' days with the battery already at its '
+               ~ g.reserve ~ '% reserve.'] %}
+            {% if g.empty_kwh > 0 %}
+              {% for o in g.opts %}
+                {% set ns.lines = ns.lines + ['+' ~ o.extra ~ ' kWh usable (≈£' ~ o.cost ~ '): would have covered '
+                   ~ o.kwh ~ ' kWh → about £' ~ o.yearly ~ '/year at this rate'
+                   ~ (', payback ' ~ o.payback ~ ' years' if o.payback else '')] %}
+              {% endfor %}
+            {% endif %}
+            {% if g.solar_days > 0 %}
+              {% set ns.lines = ns.lines + [g.solar_days ~ ' of ' ~ g.days ~ ' days exported enough solar to cover all'
+                 ~ ' grid use; up to ' ~ g.solar_need ~ ' kWh more storage would have made them 100% solar.'] %}
+            {% endif %}
+            {% set ns.lines = ns.lines + ['Yearly figures assume the last ' ~ g.days ~ ' days are typical — compare across seasons.'] %}
+            {{ ns.lines | join('\n\n') }}
+
+  - repeat:
+      for_each: "{{ notify_devices }}"
+      sequence:
+        - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+          continue_on_error: true
+          data:
+            title: Solar & tariff savings
+            message: >
+              {% set y = report.year %}
+              Yesterday £{{ '%.2f' | format(report.day.saving) }} saved,
+              {{ report.day.self_suff }}% self-sufficient.
+              Last 30 days £{{ '%.2f' | format(report.month.saving) }}.
+              {% if y.days > 0 %}Year £{{ '%.0f' | format(y.saving / y.days * 365 if y.days < 365 else y.saving) }}{{ ' (projected)' if y.days < 365 }}.{% endif %}
+              {% if storage.empty_kwh > 0 %}Peak bought with battery empty: {{ storage.empty_kwh }} kWh in {{ storage.days }} days.{% endif %}

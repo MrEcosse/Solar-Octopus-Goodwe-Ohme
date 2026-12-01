@@ -1,2 +1,73 @@
 # Solar-Octopus-Goodwe-Ohme
+
 Balances overnight charging automatically based on learnt daily consumption and predicted solar generation. Prevents Ohme charging during peak power hours from depleting battery.
+
+Two Home Assistant blueprints for a GoodWe battery inverter on an Octopus off-peak tariff (e.g. Intelligent Octopus Go) with an Ohme EV charger and Forecast.Solar:
+
+| Blueprint | What it does |
+|---|---|
+| **Solar battery smart charge** | Each evening works out how much to charge the battery in the cheap-rate window, times the charge, holds the battery overnight, and stops it discharging into the car. |
+| **Solar, battery and tariff savings report** | Daily report of what solar, battery and the cheap rate save you against a flat standard rate, plus an analysis of whether more battery storage would pay back. |
+
+## Install
+
+[![Import smart charge blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_battery_smart_charge.yaml) Solar battery smart charge
+
+[![Import savings report blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_savings_report.yaml) Savings report
+
+Or copy the files from `blueprints/automation/MrEcosse/` into the same folder under your Home Assistant `config` directory and reload automations.
+
+## Requirements
+
+- **GoodWe** (core integration) — battery inverter; tested with a GW5000S-BP (AC-coupled) and Pylontech US2000C/US3000C.
+- **Octopus Energy** (HACS, BottlecapDave) — the *Off peak* binary sensor sets the charging window.
+- **Forecast.Solar** (core) — hourly forecast via `forecast_solar.get_forecast`.
+- **Ohme** (core) — charger status, to stop the battery charging the car.
+- **Energy dashboard** set up with grid import/export, solar and battery energy. For the savings report, set the import (and export) price to *Use an entity with current price* pointing at the Octopus rate sensors, which creates the cost/compensation sensors it reads.
+- A recent Home Assistant release (uses `recorder.get_statistics`).
+
+## Smart charge — how it works
+
+Every evening when off-peak starts:
+
+1. **Load profile** — your average house use for each hour of the day, from the last 28 days of Energy dashboard statistics, weighted towards the same day of the week (washing days, weekends). Car charging and solar-diversion loads (e.g. immersion heaters) are taken out.
+2. **Forecast** — tomorrow's hourly Forecast.Solar forecast, scaled by a confidence factor.
+3. **Simulation** — steps backwards through the day from the next off-peak start: morning shortfalls, daytime solar surplus refilling the battery, evening shortfalls, with charge/discharge losses and the battery's usable size.
+4. **Target** — the lowest charge level that avoids peak-rate import (capped at full), plus a safety margin and your reserve. The reserve is read from the inverter's depth of discharge; capacity is scaled by battery state of health.
+
+Then overnight:
+
+- The battery is **held** (no discharge) using the depth-of-discharge floor, so the house runs on cheap grid power.
+- **Eco charge** starts late enough to finish just before off-peak ends (the current GoodWe integration always charges at full power, so starting late is the gentle option) and stops at the target.
+- When off-peak ends the inverter returns to **General** (self-use) with your normal depth of discharge.
+
+During the day, while the Ohme is charging, the depth of discharge is set to 0 so the battery doesn't empty into the car.
+
+**Vacation:** once the vacation flag has been in its current state for 2+ days, only those days are used for the profile. Before that a vacation factor applies.
+
+**Dry run:** works everything out and sends the nightly notification without changing any inverter settings. Recommended for the first few days.
+
+### Helpers to create
+
+- Number — *normal depth of discharge* (0–100, filled in automatically)
+- Number — *overnight target SOC* (0–100)
+
+## Savings report — how it works
+
+Runs nightly (and catches up after a restart). Per day, from long-term statistics:
+
+- House use = import + solar + battery out − export − battery in − diversion loads
+- Would have cost = house use × your standard rate
+- Actually cost = import cost − export payments (− diverted energy × optional gas-equivalent value)
+- Reported for yesterday and the last 7, 30 and 365 days, with self-sufficiency and a projected yearly saving.
+
+**Extra storage analysis** (last 30 days, hourly): peak-rate power bought while the battery was already at its reserve, the yearly saving and payback for 2.5–10 kWh more usable storage (charged from whichever is cheaper: lost export payments or the cheap rate), and days where exported solar could have covered all grid use.
+
+Notifications go to the Home Assistant bell and, optionally, to companion app devices.
+
+## Limitations
+
+- Forecast.Solar's free tier is hourly, so short dips average out.
+- The target is set once at the start of off-peak.
+- The storage analysis doesn't account for the inverter's maximum discharge power.
+- Written for tariffs with a flat peak rate. See [docs/roadmap.md](docs/roadmap.md) for time-varying tariffs and other ideas.

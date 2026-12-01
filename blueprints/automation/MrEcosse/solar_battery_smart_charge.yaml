@@ -1,0 +1,756 @@
+blueprint:
+  name: Solar battery smart charge (GoodWe + Octopus + Forecast.Solar + Ohme)
+  author: MrEcosse
+  description: >
+    Charges a GoodWe battery during the Octopus off-peak window to the lowest level
+    that avoids buying peak-rate power before the next off-peak window: enough to
+    bridge the morning until solar covers the house, plus any evening shortfall that
+    tomorrow's daytime solar surplus won't refill (capped at a full battery). Returns
+    to self-use when the cheap rate ends, and stops the battery discharging into the EV.
+
+
+    **How the target is worked out (every evening, at the start of off-peak)**
+
+    1. Your house load profile, hour by hour and weighted towards the same day
+    of the week (washing days, weekends), is calculated from the long-term
+    statistics of your Energy dashboard sensors (grid import/export, solar, battery
+    in/out) over the last couple of weeks, minus car charging and solar diversion
+    loads such as immersion heaters. Nothing to seed,
+    no learning period, survives restarts.
+
+    2. Tomorrow's hourly Forecast.Solar forecast is laid against that profile.
+
+    3. The day is simulated backwards from the next off-peak start: morning
+    shortfalls, daytime solar surplus refilling the battery, evening shortfalls,
+    with charge and discharge losses and the battery's usable size.
+
+    4. The result, plus a safety margin and your reserve (read from the inverter's
+    depth of discharge), is the target. Battery size is scaled by state of health.
+
+    5. Overnight the battery is held (no discharge) using the depth-of-discharge
+    setting. Eco charge is started late enough to finish just before off-peak ends,
+    and stopped when the target is reached. (The current GoodWe integration has no
+    Eco mode power/SOC entities, so charging itself is at full power.)
+
+
+    **Vacation:** when the vacation flag has been in its current state for a couple
+    of days, only those days are used, so the profile follows how the house is used
+    in that mode. For the first days of a vacation the vacation factor is applied.
+
+
+    **Helpers to create first (Settings > Helpers):**
+
+    * Number — normal depth of discharge (%), 0–100, step 1 (filled in automatically)
+
+    * Number — overnight target SOC (%), 0–100, step 1
+  domain: automation
+  source_url: https://github.com/MrEcosse/Solar-Octopus-Goodwe-Ohme/blob/main/blueprints/automation/MrEcosse/solar_battery_smart_charge.yaml
+  homeassistant:
+    min_version: "2025.1.0"  # needs recorder.get_statistics and forecast_solar.get_forecast
+  input:
+    tariff_section:
+      name: Cheap rate (Octopus Energy)
+      icon: mdi:clock-outline
+      input:
+        off_peak:
+          name: Octopus off-peak sensor
+          description: >
+            The "Off peak" binary sensor from the Octopus Energy integration
+            (binary_sensor.octopus_energy_electricity_…_off_peak). Its times set
+            the charging window, so tariff changes are picked up automatically.
+          selector:
+            entity:
+              filter:
+                domain: binary_sensor
+                integration: octopus_energy
+
+    inverter_section:
+      name: Battery inverter (GoodWe)
+      icon: mdi:battery-charging
+      input:
+        operation_mode:
+          name: Inverter operation mode
+          selector:
+            entity:
+              filter:
+                domain: select
+                integration: goodwe
+        dod_on_grid:
+          name: Depth of discharge (on-grid)
+          description: >
+            The minimum SOC is read from this (100 − DoD). It is also used to hold the
+            battery overnight (no discharge during off-peak) and while the car charges.
+          selector:
+            entity:
+              filter:
+                domain: number
+                integration: goodwe
+        normal_dod_helper:
+          name: Normal depth of discharge (helper)
+          description: >
+            Number helper, filled in automatically. Remembers your normal DoD while the
+            blueprint temporarily changes it. Change your DoD during the day (not
+            overnight) and it will be picked up.
+          selector:
+            entity:
+              filter:
+                domain: input_number
+        battery_soc:
+          name: Battery state of charge
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                integration: goodwe
+                device_class: battery
+        battery_soh:
+          name: Battery state of health (optional)
+          description: GoodWe "Battery State of Health" — scales the capacity below.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                integration: goodwe
+        battery_capacity_kwh:
+          name: Battery capacity (kWh, nominal)
+          description: >
+            Not reported by the GoodWe integration, so enter it once
+            (4 × US2000C + 1 × US3000C = 13.15 kWh).
+          default: 10
+          selector:
+            number:
+              min: 1
+              max: 100
+              step: 0.01
+              unit_of_measurement: kWh
+              mode: box
+        charge_rate_kw:
+          name: Charge rate
+          description: >
+            How fast the battery charges in Eco charge mode. The GoodWe integration
+            always charges at full power, so the blueprint starts charging late enough
+            to finish just before off-peak ends. Leave at 0 to use the inverter rating
+            from its model name (GW5000S-BP → 5 kW); lower it if your batteries limit
+            the charge current.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 20
+              step: 0.1
+              unit_of_measurement: kW
+        finish_buffer_h:
+          name: Finish charging before off-peak ends by
+          default: 0.5
+          selector:
+            number:
+              min: 0
+              max: 3
+              step: 0.25
+              unit_of_measurement: h
+        charge_efficiency:
+          name: Charge efficiency (grid or solar → battery)
+          default: 0.92
+          selector:
+            number:
+              min: 0.7
+              max: 1
+              step: 0.01
+        discharge_efficiency:
+          name: Discharge efficiency (battery → house)
+          default: 0.9
+          selector:
+            number:
+              min: 0.7
+              max: 1
+              step: 0.01
+        safety_margin_kwh:
+          name: Safety margin
+          default: 0.5
+          selector:
+            number:
+              min: 0
+              max: 5
+              step: 0.1
+              unit_of_measurement: kWh
+
+    energy_section:
+      name: Energy dashboard sensors (for your load profile)
+      icon: mdi:chart-bar
+      description: >
+        Pick the same sensors you use in Settings > Dashboards > Energy.
+      input:
+        grid_import:
+          name: Grid import energy
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        grid_export:
+          name: Grid export energy
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        solar_energy:
+          name: Solar production energy (all inverters)
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        battery_out:
+          name: Battery discharge energy (energy out of battery)
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        battery_in:
+          name: Battery charge energy (energy into battery)
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        car_energy:
+          name: Car charger energy (subtracted from the profile)
+          description: e.g. the Ohme energy sensor. Leave empty if not available.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        diverted_energy:
+          name: Solar diversion loads (subtracted from the profile)
+          description: >
+            Energy sensors for loads that only run on surplus solar, e.g. immersion
+            heaters fed by a diverter. Leave empty if none.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: sensor
+                device_class: energy
+        history_days:
+          name: Days of history
+          description: >
+            28 gives four of each weekday, so washing days and weekends show up in
+            the profile.
+          default: 28
+          selector:
+            number:
+              min: 3
+              max: 60
+              unit_of_measurement: days
+
+    forecast_section:
+      name: Solar forecast
+      icon: mdi:weather-sunny
+      input:
+        forecast_entry:
+          name: Forecast.Solar
+          description: All planes in this entry are combined automatically.
+          selector:
+            config_entry:
+              integration: forecast_solar
+        forecast_confidence:
+          name: Forecast confidence
+          description: Scales the forecast. Below 1 is cautious.
+          default: 0.8
+          selector:
+            number:
+              min: 0.3
+              max: 1.2
+              step: 0.05
+
+    car_section:
+      name: EV charger
+      icon: mdi:ev-station
+      input:
+        car_status:
+          name: Charger status sensor
+          selector:
+            entity:
+              filter:
+                domain: sensor
+        car_charging_state:
+          name: Status value meaning "charging"
+          default: charging
+          selector:
+            text: {}
+
+    extras_section:
+      name: Vacation and display
+      icon: mdi:palm-tree
+      collapsed: true
+      input:
+        vacation_flag:
+          name: Vacation flag
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain:
+                  - input_boolean
+                  - binary_sensor
+                  - switch
+        vacation_factor:
+          name: Vacation factor (first days only)
+          description: >
+            Applied to the need until the vacation has run long enough to build its
+            own profile. 0 = just hold the reserve, 1 = as normal.
+          default: 0.8
+          selector:
+            number:
+              min: 0
+              max: 1
+              step: 0.05
+        dry_run:
+          name: Dry run
+          description: >
+            Work everything out and send the nightly notification, but don't change
+            any inverter settings. Useful for checking it before letting it take over.
+          default: false
+          selector:
+            boolean: {}
+        target_soc_helper:
+          name: Overnight target SOC (helper)
+          description: Number helper 0–100. Holds tonight's target; handy on a dashboard too.
+          selector:
+            entity:
+              filter:
+                domain: input_number
+
+mode: queued
+max: 10
+
+trigger_variables:
+  t_off_peak: !input off_peak
+  t_soc: !input battery_soc
+  t_target: !input target_soc_helper
+  t_mode: !input operation_mode
+  t_cap: !input battery_capacity_kwh
+  t_rate: !input charge_rate_kw
+  t_buffer: !input finish_buffer_h
+  t_eff: !input charge_efficiency
+
+triggers:
+  # Start charging late enough to finish just before off-peak ends
+  - trigger: template
+    value_template: >
+      {% set e = state_attr(t_off_peak, 'current_end') %}
+      {% set soc = states(t_soc) | float(100) %}
+      {% set tgt = states(t_target) | float(0) %}
+      {% if is_state(t_off_peak, 'on') and e and soc < tgt
+            and not is_state(t_mode, 'eco_charge') %}
+        {% set e = as_datetime(e) if e is string else e %}
+        {% set rate = t_rate | float(0) %}
+        {% if rate <= 0 %}
+          {% set n = (device_attr(t_mode, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
+          {% set rate = (n[0] | int / 1000) if n else 5 %}
+        {% endif %}
+        {% set hours = (tgt - soc) / 100 * t_cap / t_eff / rate %}
+        {{ now() >= e - timedelta(hours=hours + t_buffer | float(0.5) + 0.25) }}
+      {% else %}false{% endif %}
+    id: charge_due
+  # Target reached: stop charging and hold
+  - trigger: template
+    value_template: >
+      {{ is_state(t_mode, 'eco_charge') and is_state(t_off_peak, 'on')
+         and states(t_soc) | float(0) >= states(t_target) | float(101) }}
+    id: target_reached
+  - trigger: state
+    entity_id: !input dod_on_grid
+    id: dod_changed
+  - trigger: state
+    entity_id: !input off_peak
+    from: "off"
+    to: "on"
+    id: start
+  - trigger: state
+    entity_id: !input off_peak
+    from: "on"
+    to: "off"
+    id: end
+  - trigger: state
+    entity_id: !input car_status
+    to: !input car_charging_state
+    for: "00:01:00"
+    id: car_on
+  - trigger: state
+    entity_id: !input car_status
+    from: !input car_charging_state
+    for: "00:02:00"
+    id: car_off
+  - trigger: homeassistant
+    event: start
+    id: restart
+
+variables:
+  off_peak: !input off_peak
+  operation_mode: !input operation_mode
+  dod_on_grid: !input dod_on_grid
+  normal_dod_helper: !input normal_dod_helper
+  battery_soc: !input battery_soc
+  battery_soh: !input battery_soh
+  cap_nominal: !input battery_capacity_kwh
+  charge_eff: !input charge_efficiency
+  discharge_eff: !input discharge_efficiency
+  margin: !input safety_margin_kwh
+  grid_import: !input grid_import
+  grid_export: !input grid_export
+  solar_energy: !input solar_energy
+  battery_out: !input battery_out
+  battery_in: !input battery_in
+  car_energy: !input car_energy
+  diverted_energy: !input diverted_energy
+  history_days: !input history_days
+  forecast_entry: !input forecast_entry
+  confidence: !input forecast_confidence
+  car_status: !input car_status
+  car_charging_state: !input car_charging_state
+  vacation_flag: !input vacation_flag
+  vacation_factor: !input vacation_factor
+  target_soc_helper: !input target_soc_helper
+  dry_run: !input dry_run
+
+  vacation_on: "{{ vacation_flag != '' and is_state(vacation_flag, 'on') }}"
+  car_charging: "{{ is_state(car_status, car_charging_state) }}"
+  in_cheap_window: "{{ is_state(off_peak, 'on') }}"
+  normal_dod: >
+    {% set saved = states(normal_dod_helper) | float(0) %}
+    {% set now_dod = states(dod_on_grid) | float(0) %}
+    {{ (saved if saved > 0 else (now_dod if now_dod > 0 else 80)) | int }}
+  reserve: "{{ 100 - normal_dod }}"
+  cap: >
+    {% set h = states(battery_soh) | float(0) if battery_soh != '' else 0 %}
+    {{ (cap_nominal * (h / 100 if 50 <= h <= 100 else 1)) | round(2) }}
+  # DoD that holds the battery at its current level (no discharge)
+  hold_dod: >
+    {% set floor = [ [ states(battery_soc) | float(0), states(target_soc_helper) | float(0) ] | max | int, 1 ] | max %}
+    {{ [ 100 - floor, 0 ] | max }}
+
+actions:
+  # Remember your normal DoD: only changes outside off-peak, with the car not charging
+  - if:
+      - condition: template
+        value_template: >
+          {% set d = states(dod_on_grid) | float(0) %}
+          {{ (trigger.id == 'dod_changed' or states(normal_dod_helper) | float(0) <= 0)
+             and not in_cheap_window and not car_charging
+             and d > 0 and d != states(normal_dod_helper) | float(-1) }}
+    then:
+      - action: input_number.set_value
+        target:
+          entity_id: "{{ normal_dod_helper }}"
+        data:
+          value: "{{ states(dod_on_grid) | int }}"
+
+  - choose:
+      # ===== Off-peak starts (or HA restarted during it): plan and charge =====
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id == 'start' or (trigger.id == 'restart' and in_cheap_window) }}"
+        sequence:
+          # ---- Time window and history window ----
+          - variables:
+              window: >
+                {% set ce = state_attr(off_peak, 'current_end') %}
+                {% set ns_ = state_attr(off_peak, 'next_start') %}
+                {% set m0 = (as_datetime(ce) if ce is string else ce) if ce else now() + timedelta(hours=6) %}
+                {% set m1 = (as_datetime(ns_) if ns_ is string else ns_) if ns_ else m0 + timedelta(hours=18) %}
+                {% set hist_end = now().replace(minute=0, second=0, microsecond=0) %}
+                {# When the vacation flag last changed (a restart resets this; it
+                   self-corrects after 2 days) #}
+                {% if vacation_flag != '' and states[vacation_flag] is not none %}
+                  {% set since = states[vacation_flag].last_changed %}
+                {% else %}
+                  {% set since = none %}
+                {% endif %}
+                {% set in_mode = ((hist_end - since).total_seconds() / 86400) | int if since else 999 %}
+                {# Use only days in the current mode once there are at least 2 #}
+                {% set mode_only = since is not none and in_mode >= 2 %}
+                {% set days = [in_mode, history_days | int] | min if mode_only else history_days | int %}
+                {{ {'m0': m0.isoformat(), 'm1': m1.isoformat(),
+                    'dow': as_local(m0).weekday(), 'dow_name': as_local(m0).strftime('%A'),
+                    'hist_start': (hist_end - timedelta(days=days)).isoformat(),
+                    'hist_end': hist_end.isoformat(),
+                    'days': days, 'mode_only': mode_only} }}
+              signs: >
+                {% set ns = namespace(d={}) %}
+                {% for e in grid_import + solar_energy + battery_out %}{% set ns.d = dict(ns.d, **{e: 1}) %}{% endfor %}
+                {% for e in grid_export + battery_in + car_energy + diverted_energy %}{% set ns.d = dict(ns.d, **{e: -1}) %}{% endfor %}
+                {{ ns.d }}
+
+          # ---- Hourly history from the Energy dashboard sensors ----
+          - action: recorder.get_statistics
+            continue_on_error: true
+            data:
+              statistic_ids: "{{ signs.keys() | list }}"
+              start_time: "{{ window.hist_start }}"
+              end_time: "{{ window.hist_end }}"
+              period: hour
+              types:
+                - change
+              units:
+                energy: kWh
+            response_variable: st
+
+          # ---- Tomorrow's hourly solar forecast ----
+          - action: forecast_solar.get_forecast
+            continue_on_error: true
+            data:
+              config_entry: "{{ forecast_entry }}"
+              start: "{{ as_datetime(window.m0).replace(minute=0, second=0).strftime('%Y-%m-%d %H:%M:%S') }}"
+              end: "{{ as_datetime(window.m1).strftime('%Y-%m-%d %H:%M:%S') }}"
+              resolution: hourly
+            response_variable: fc
+
+          # ---- Average house load for each hour of the day (kWh) ----
+          - variables:
+              # Each hour blends the same-weekday average with the all-days
+              # average, trusting the weekday more as more examples build up
+              profile: >
+                {% set ns = namespace(p=[0] * 24, q=[0] * 24, c=[0] * 24, n=0) %}
+                {% set first = (signs.keys() | list)[0] if signs | count > 0 else '' %}
+                {% if st is defined and st.statistics is defined %}
+                  {% for sid, sign in signs.items() %}
+                    {% for row in st.statistics.get(sid, []) %}
+                      {% set t = as_local(as_datetime(row.start) if row.start is string else row.start) %}
+                      {% set h = t.hour %}
+                      {% set v = (row.change | float(0)) * sign %}
+                      {% set ns.p = ns.p[:h] + [ns.p[h] + v] + ns.p[h + 1:] %}
+                      {% if t.weekday() == window.dow %}
+                        {% set ns.q = ns.q[:h] + [ns.q[h] + v] + ns.q[h + 1:] %}
+                        {% if sid == first %}{% set ns.c = ns.c[:h] + [ns.c[h] + 1] + ns.c[h + 1:] %}{% endif %}
+                      {% endif %}
+                      {% set ns.n = ns.n + 1 %}
+                    {% endfor %}
+                  {% endfor %}
+                {% endif %}
+                {% if ns.n == 0 %}[]{% else %}
+                  {% set out = namespace(l=[]) %}
+                  {% for h in range(24) %}
+                    {% set all_avg = ns.p[h] / window.days %}
+                    {% set n = ns.c[h] %}
+                    {% set w = n / (n + 2) %}
+                    {% set day_avg = ns.q[h] / n if n > 0 else all_avg %}
+                    {% set out.l = out.l + [ ([w * day_avg + (1 - w) * all_avg, 0] | max) | round(3) ] %}
+                  {% endfor %}
+                  {{ out.l }}
+                {% endif %}
+
+          # ---- Simulate tomorrow and work out the target ----
+          - variables:
+              plan: >
+                {% set have_fc = fc is defined and fc.watts is defined and fc.watts | count > 0 %}
+                {% if not have_fc or profile | count != 24 %}
+                  {{ {'ok': false, 'target': 100,
+                      'why': 'no forecast' if not have_fc else 'no energy history'} }}
+                {% else %}
+                  {% set ns = namespace(w={}, rows=[], load=0, pv=0, cover='none', morning=0, r=0) %}
+                  {% for k, v in fc.watts.items() %}
+                    {% set ns.w = dict(ns.w, **{ (as_timestamp(k) | int) | string: v | float(0) }) %}
+                  {% endfor %}
+                  {% set m0 = as_datetime(window.m0) %}
+                  {% set m1 = as_datetime(window.m1) %}
+                  {% set h0 = m0.replace(minute=0, second=0, microsecond=0) %}
+                  {% set steps = ((m1 - h0).total_seconds() / 3600) | round(0, 'ceil') | int %}
+                  {% for i in range(steps) %}
+                    {% set t = h0 + timedelta(hours=i) %}
+                    {% set a = [t, m0] | max %}
+                    {% set b = [t + timedelta(hours=1), m1] | min %}
+                    {% set frac = [ (b - a).total_seconds() / 3600, 0 ] | max %}
+                    {% set load = profile[as_local(t).hour] * frac %}
+                    {% set pv = ns.w.get((as_timestamp(t) | int) | string, 0) / 1000 * confidence * frac %}
+                    {% set ns.rows = ns.rows + [[load, pv]] %}
+                    {% set ns.load = ns.load + load %}
+                    {% set ns.pv = ns.pv + pv %}
+                    {% if ns.cover == 'none' %}
+                      {% if pv > 0 and pv >= load %}
+                        {% set ns.cover = as_local(t).strftime('%H:%M') %}
+                      {% else %}
+                        {% set ns.morning = ns.morning + load - pv %}
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                  {# Backwards pass: energy needed in the battery at the end of off-peak #}
+                  {% set usable = cap * (100 - reserve) / 100 %}
+                  {% for row in ns.rows | reverse %}
+                    {% set net = row[0] - row[1] %}
+                    {% set d = net / discharge_eff if net > 0 else net * charge_eff %}
+                    {% set ns.r = [ [ ns.r + d, 0 ] | max, usable ] | min %}
+                  {% endfor %}
+                  {% set need = ns.r + margin %}
+                  {% set vac_adj = vacation_on and not window.mode_only %}
+                  {% set need = need * (vacation_factor if vac_adj else 1) %}
+                  {% set t = reserve + need / cap * 100 %}
+                  {{ {'ok': true,
+                      'target': [ [ t, reserve + 5 ] | max, 100 ] | min | round(0) | int,
+                      'need': ns.r | round(1),
+                      'cover': ns.cover,
+                      'morning': ns.morning | round(1),
+                      'load': ns.load | round(1),
+                      'pv': ns.pv | round(1),
+                      'vac_adj': vac_adj} }}
+                {% endif %}
+              target_soc: "{{ plan.target }}"
+
+          - action: input_number.set_value
+            target:
+              entity_id: "{{ target_soc_helper }}"
+            data:
+              value: "{{ target_soc }}"
+          # Hold the battery (no overnight discharge); the charge_due trigger
+          # starts Eco charge later if the target is above the current level
+          - if:
+              - condition: template
+                value_template: "{{ not dry_run }}"
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ states(operation_mode) != 'general' }}"
+                then:
+                  - action: select.select_option
+                    target:
+                      entity_id: "{{ operation_mode }}"
+                    data:
+                      option: general
+              - action: number.set_value
+                target:
+                  entity_id: "{{ dod_on_grid }}"
+                data:
+                  value: >
+                    {# hold at the current level: no overnight discharge #}
+                    {% set floor = [ states(battery_soc) | float(0) | int, 1 ] | max %}
+                    {{ [ 100 - floor, 0 ] | max }}
+          - variables:
+              charge: >
+                {% set soc_now = states(battery_soc) | float(0) %}
+                {% set kwh_in = [ target_soc - soc_now, 0 ] | max / 100 * cap / charge_eff %}
+                {{ {'kwh_in': kwh_in | round(1)} }}
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_smart_charge
+              title: "{{ 'DRY RUN — ' if dry_run }}Battery overnight charge"
+              message: >
+                {% if plan.ok %}
+                Target {{ target_soc }}% (now {{ states(battery_soc) }}%, reserve {{ reserve }}%,
+                {{ cap }} kWh) · {% if charge.kwh_in > 0 %}{{ charge.kwh_in }} kWh to charge, timed to finish
+                before off-peak ends.{% else %}no charging needed, holding overnight.{% endif %}
+
+                Tomorrow: use {{ plan.load }} kWh, solar {{ plan.pv }} kWh,
+                solar takes over ~{{ plan.cover }} (morning gap {{ plan.morning }} kWh),
+                battery needed {{ plan.need }} kWh.
+
+                Profile: {{ window.dow_name }}-weighted, from {{ window.days }} days
+                {%- if window.mode_only %} in {{ 'vacation' if vacation_on else 'home' }} mode{% endif %}
+                {%- if plan.vac_adj %} · vacation factor {{ vacation_factor }}{% endif %}.
+                {% else %}
+                {{ plan.why | capitalize }} — charging to 100% to be safe.
+                {% endif %}
+
+      # ===== Time to charge: start Eco charge (full power, stopped at target) =====
+      - conditions:
+          - condition: trigger
+            id: charge_due
+          - condition: template
+            value_template: "{{ not dry_run }}"
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: "{{ dod_on_grid }}"
+            data:
+              value: "{{ normal_dod }}"
+          - action: select.select_option
+            target:
+              entity_id: "{{ operation_mode }}"
+            data:
+              option: eco_charge
+
+      # ===== Target reached: back to General and hold at this level =====
+      - conditions:
+          - condition: trigger
+            id: target_reached
+          - condition: template
+            value_template: "{{ not dry_run }}"
+        sequence:
+          - action: select.select_option
+            target:
+              entity_id: "{{ operation_mode }}"
+            data:
+              option: general
+          - action: number.set_value
+            target:
+              entity_id: "{{ dod_on_grid }}"
+            data:
+              value: "{{ hold_dod }}"
+
+      # ===== Off-peak ends, or restart outside it: self-use, normal floor =====
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id == 'end' or (trigger.id == 'restart' and not in_cheap_window) }}"
+          - condition: template
+            value_template: "{{ not dry_run }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ states(operation_mode) != 'general' }}"
+            then:
+              - action: select.select_option
+                target:
+                  entity_id: "{{ operation_mode }}"
+                data:
+                  option: general
+          - action: number.set_value
+            target:
+              entity_id: "{{ dod_on_grid }}"
+            data:
+              value: "{{ 0 if car_charging else normal_dod }}"
+
+  - choose:
+      # ===== Car starts charging: block battery discharge =====
+      - conditions:
+          - condition: template
+            value_template: >
+              {{ (trigger.id == 'car_on' or (trigger.id == 'restart' and car_charging))
+                 and not in_cheap_window }}
+          - condition: template
+            value_template: "{{ states(dod_on_grid) | float(0) > 0 and not dry_run }}"
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: "{{ dod_on_grid }}"
+            data:
+              value: 0
+
+      # ===== Car stops charging: restore normal discharge floor =====
+      - conditions:
+          - condition: template
+            value_template: >
+              {{ trigger.id in ['car_off', 'restart'] and not car_charging
+                 and not in_cheap_window }}
+          - condition: template
+            value_template: "{{ states(dod_on_grid) | int(-1) != normal_dod and not dry_run }}"
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: "{{ dod_on_grid }}"
+            data:
+              value: "{{ normal_dod }}"
