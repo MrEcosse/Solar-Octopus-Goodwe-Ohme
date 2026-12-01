@@ -112,6 +112,35 @@ blueprint:
               filter:
                 domain: sensor
                 integration: goodwe
+        battery_voltage:
+          name: Battery voltage (optional)
+          description: >
+            GoodWe "Battery Voltage". With the two limits below, gives the battery's
+            own maximum charge and discharge power (capped at the inverter rating).
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                integration: goodwe
+        battery_charge_limit:
+          name: Battery charge limit (optional)
+          description: GoodWe "Battery Charge Limit" (A).
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                integration: goodwe
+        battery_discharge_limit:
+          name: Battery discharge limit (optional)
+          description: GoodWe "Battery Discharge Limit" (A).
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                integration: goodwe
         battery_capacity_kwh:
           name: Battery capacity (kWh, nominal)
           description: >
@@ -130,9 +159,9 @@ blueprint:
           description: >
             How fast the battery charges in Eco charge mode. The GoodWe integration
             always charges at full power, so the blueprint starts charging late enough
-            to finish just before off-peak ends. Leave at 0 to use the inverter rating
-            from its model name (GW5000S-BP → 5 kW); lower it if your batteries limit
-            the charge current.
+            to finish just before off-peak ends. Leave at 0 to work it out from the
+            battery charge limit × voltage, capped at the inverter rating from its
+            model name (GW5000S-BP → 5 kW).
           default: 0
           selector:
             number:
@@ -349,6 +378,8 @@ trigger_variables:
   t_rate: !input charge_rate_kw
   t_buffer: !input finish_buffer_h
   t_eff: !input charge_efficiency
+  t_volt: !input battery_voltage
+  t_chg_lim: !input battery_charge_limit
 
 triggers:
   # Start charging late enough to finish just before off-peak ends
@@ -364,6 +395,9 @@ triggers:
         {% if rate <= 0 %}
           {% set n = (device_attr(t_mode, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
           {% set rate = (n[0] | int / 1000) if n else 5 %}
+          {% set v = states(t_volt) | float(0) if t_volt != '' else 0 %}
+          {% set a = states(t_chg_lim) | float(0) if t_chg_lim != '' else 0 %}
+          {% if v > 0 and a > 0 %}{% set rate = [rate, v * a / 1000] | min %}{% endif %}
         {% endif %}
         {% set hours = (tgt - soc) / 100 * t_cap / t_eff / rate %}
         {{ now() >= e - timedelta(hours=hours + t_buffer | float(0.5) + 0.25) }}
@@ -409,6 +443,14 @@ variables:
   normal_dod_helper: !input normal_dod_helper
   battery_soc: !input battery_soc
   battery_soh: !input battery_soh
+  battery_voltage: !input battery_voltage
+  battery_charge_limit: !input battery_charge_limit
+  battery_discharge_limit: !input battery_discharge_limit
+  inverter_kw: >
+    {% set n = (device_attr(operation_mode, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
+    {{ (n[0] | int / 1000) if n else 5 }}
+  limit_ids: >
+    {{ [battery_voltage, battery_charge_limit, battery_discharge_limit] | reject('eq', '') | list }}
   cap_nominal: !input battery_capacity_kwh
   charge_eff: !input charge_efficiency
   discharge_eff: !input discharge_efficiency
@@ -502,12 +544,14 @@ actions:
           - action: recorder.get_statistics
             continue_on_error: true
             data:
-              statistic_ids: "{{ signs.keys() | list }}"
+              statistic_ids: "{{ signs.keys() | list + limit_ids }}"
               start_time: "{{ window.hist_start }}"
               end_time: "{{ window.hist_end }}"
               period: hour
               types:
                 - change
+                - max
+                - mean
               units:
                 energy: kWh
             response_variable: st
@@ -556,6 +600,19 @@ actions:
                   {{ out.l }}
                 {% endif %}
 
+          # ---- Battery power limits: highest BMS limits seen × average voltage,
+          #      capped at the inverter rating ----
+          - variables:
+              limits: >
+                {% set stats = st.statistics if st is defined and st.statistics is defined else {} %}
+                {% set vs = stats.get(battery_voltage, []) | map(attribute='mean') | select('number') | list %}
+                {% set v = (vs | sum / vs | count) if vs | count > 0 else 0 %}
+                {% set cl = stats.get(battery_charge_limit, []) | map(attribute='max') | select('number') | list %}
+                {% set dl = stats.get(battery_discharge_limit, []) | map(attribute='max') | select('number') | list %}
+                {% set chg = [inverter_kw, v * (cl | max) / 1000] | min if v > 0 and cl | count > 0 and cl | max > 0 else inverter_kw %}
+                {% set dis = [inverter_kw, v * (dl | max) / 1000] | min if v > 0 and dl | count > 0 and dl | max > 0 else inverter_kw %}
+                {{ {'chg_kw': chg | round(2), 'dis_kw': dis | round(2)} }}
+
           # ---- Simulate tomorrow and work out the target ----
           - variables:
               plan: >
@@ -579,7 +636,7 @@ actions:
                     {% set frac = [ (b - a).total_seconds() / 3600, 0 ] | max %}
                     {% set load = profile[as_local(t).hour] * frac %}
                     {% set pv = ns.w.get((as_timestamp(t) | int) | string, 0) / 1000 * confidence * frac %}
-                    {% set ns.rows = ns.rows + [[load, pv]] %}
+                    {% set ns.rows = ns.rows + [[load, pv, frac]] %}
                     {% set ns.load = ns.load + load %}
                     {% set ns.pv = ns.pv + pv %}
                     {% if ns.cover == 'none' %}
@@ -594,7 +651,13 @@ actions:
                   {% set usable = cap * (100 - reserve) / 100 %}
                   {% for row in ns.rows | reverse %}
                     {% set net = row[0] - row[1] %}
-                    {% set d = net / discharge_eff if net > 0 else net * charge_eff %}
+                    {# the battery can only supply / absorb up to its power limits;
+                       load above the discharge limit is bought regardless #}
+                    {% if net > 0 %}
+                      {% set d = [net, limits.dis_kw * row[2]] | min / discharge_eff %}
+                    {% else %}
+                      {% set d = - ([-net, limits.chg_kw * row[2]] | min) * charge_eff %}
+                    {% endif %}
                     {% set ns.r = [ [ ns.r + d, 0 ] | max, usable ] | min %}
                   {% endfor %}
                   {% set need = ns.r + margin %}
@@ -652,7 +715,7 @@ actions:
               message: >
                 {% if plan.ok %}
                 Target {{ target_soc }}% (now {{ states(battery_soc) }}%, reserve {{ reserve }}%,
-                {{ cap }} kWh) · {% if charge.kwh_in > 0 %}{{ charge.kwh_in }} kWh to charge, timed to finish
+                {{ cap }} kWh, max {{ limits.chg_kw }}/{{ limits.dis_kw }} kW in/out) · {% if charge.kwh_in > 0 %}{{ charge.kwh_in }} kWh to charge, timed to finish
                 before off-peak ends.{% else %}no charging needed, holding overnight.{% endif %}
 
                 Tomorrow: use {{ plan.load }} kWh, solar {{ plan.pv }} kWh,
