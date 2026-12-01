@@ -173,32 +173,14 @@ blueprint:
       name: Extra storage analysis
       icon: mdi:battery-plus
       input:
-        battery_soc:
-          name: Battery state of charge
-          selector:
-            entity:
-              filter:
-                domain: sensor
-                device_class: battery
-        battery_voltage:
-          name: Battery voltage (optional)
+        battery_inverter:
+          name: Battery inverter
           description: >
-            GoodWe "Battery Voltage". With the discharge limit below, caps how much
-            extra storage could supply in an hour (also capped at the inverter rating).
-          default: ""
+            The GoodWe inverter the battery is connected to. Its battery charge level,
+            voltage and discharge limit are found automatically.
           selector:
-            entity:
+            device:
               filter:
-                domain: sensor
-                integration: goodwe
-        battery_discharge_limit:
-          name: Battery discharge limit (optional)
-          description: GoodWe "Battery Discharge Limit" (A).
-          default: ""
-          selector:
-            entity:
-              filter:
-                domain: sensor
                 integration: goodwe
         normal_dod:
           name: Normal depth of discharge
@@ -342,10 +324,28 @@ variables:
   saving_week: !input saving_week
   saving_month: !input saving_month
   saving_year: !input saving_year
-  battery_soc: !input battery_soc
+  battery_inverter: !input battery_inverter
+  inv: >
+    {% set ents = device_entities(battery_inverter) %}
+    {% set ns = namespace(r={}) %}
+    {% for key, pat in [('soc', 'battery_state_of_charge'), ('volt', 'battery_voltage'),
+                        ('dis', 'battery_discharge_limit')] %}
+      {% set found = ents | select('match', 'sensor\\..*' ~ pat) | list %}
+      {% if found | count == 0 %}
+        {% set words = pat | replace('_', ' ') %}
+        {% set f = namespace(l=[]) %}
+        {% for e in ents | select('match', 'sensor\\.') %}
+          {% if words in (state_attr(e, 'friendly_name') or '') | lower %}{% set f.l = f.l + [e] %}{% endif %}
+        {% endfor %}
+        {% set found = f.l %}
+      {% endif %}
+      {% set ns.r = dict(ns.r, **{key: found[0] if found else ''}) %}
+    {% endfor %}
+    {{ ns.r }}
+  battery_soc: "{{ inv.soc }}"
   normal_dod: !input normal_dod
-  battery_voltage: !input battery_voltage
-  battery_discharge_limit: !input battery_discharge_limit
+  battery_voltage: "{{ inv.volt }}"
+  battery_discharge_limit: "{{ inv.dis }}"
   limit_ids: "{{ [battery_voltage, battery_discharge_limit] | reject('eq', '') | list }}"
   peak_threshold: !input peak_threshold
   battery_price: !input battery_price
@@ -426,7 +426,7 @@ actions:
   # ---- Hourly data for the last 30 days: import, cost and battery SOC ----
   - action: recorder.get_statistics
     data:
-      statistic_ids: "{{ grid_import + import_cost + [battery_soc] + limit_ids }}"
+      statistic_ids: "{{ grid_import + import_cost + ([battery_soc] if battery_soc != '' else []) + limit_ids }}"
       start_time: "{{ (today_at('00:00') - timedelta(days=30)).isoformat() }}"
       end_time: "{{ today_start }}"
       period: hour
@@ -458,7 +458,7 @@ actions:
         {% endfor %}
         {# Most the battery can supply in an hour: BMS discharge limit × voltage,
            capped at the inverter rating (from the GoodWe model name, e.g. GW5000S-BP) #}
-        {% set n = (device_attr(battery_soc, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
+        {% set n = (device_attr(battery_inverter, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
         {% set inv_kw = (n[0] | int / 1000) if n else 5 %}
         {% set vs = hourly.statistics.get(battery_voltage, []) | map(attribute='mean') | select('number') | list %}
         {% set dl = hourly.statistics.get(battery_discharge_limit, []) | map(attribute='max') | select('number') | list %}

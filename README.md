@@ -47,6 +47,10 @@ During the day, while the Ohme is charging, the depth of discharge is set to 0 s
 
 **Dry run:** works everything out and sends the nightly notification without changing any inverter settings. Recommended for the first few days.
 
+### Setup
+
+Pick your **battery inverter** (the GoodWe device the battery is on). The blueprint finds its operation mode, depth of discharge, battery charge level, state of health, voltage and charge/discharge limits by their standard names. If any of the required ones can't be found you get a notification saying which. Some GoodWe sensors are disabled by default — enable the battery voltage and limit sensors for the power limits to be used.
+
 ### Helpers to create
 
 - Number — *normal depth of discharge* (0–100, filled in automatically)
