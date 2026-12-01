@@ -173,13 +173,15 @@ blueprint:
       name: Extra storage analysis
       icon: mdi:battery-plus
       input:
-        battery_soc:
-          name: Battery state of charge
+        battery_inverter:
+          name: Battery inverter
+          description: >
+            The GoodWe inverter the battery is connected to. Its battery charge level,
+            voltage and discharge limit are found automatically.
           selector:
-            entity:
+            device:
               filter:
-                domain: sensor
-                device_class: battery
+                integration: goodwe
         normal_dod:
           name: Normal depth of discharge
           description: >
@@ -322,8 +324,29 @@ variables:
   saving_week: !input saving_week
   saving_month: !input saving_month
   saving_year: !input saving_year
-  battery_soc: !input battery_soc
+  battery_inverter: !input battery_inverter
+  inv: >
+    {% set ents = device_entities(battery_inverter) %}
+    {% set ns = namespace(r={}) %}
+    {% for key, pat in [('soc', 'battery_state_of_charge'), ('volt', 'battery_voltage'),
+                        ('dis', 'battery_discharge_limit')] %}
+      {% set found = ents | select('match', 'sensor\\..*' ~ pat) | list %}
+      {% if found | count == 0 %}
+        {% set words = pat | replace('_', ' ') %}
+        {% set f = namespace(l=[]) %}
+        {% for e in ents | select('match', 'sensor\\.') %}
+          {% if words in (state_attr(e, 'friendly_name') or '') | lower %}{% set f.l = f.l + [e] %}{% endif %}
+        {% endfor %}
+        {% set found = f.l %}
+      {% endif %}
+      {% set ns.r = dict(ns.r, **{key: found[0] if found else ''}) %}
+    {% endfor %}
+    {{ ns.r }}
+  battery_soc: "{{ inv.soc }}"
   normal_dod: !input normal_dod
+  battery_voltage: "{{ inv.volt }}"
+  battery_discharge_limit: "{{ inv.dis }}"
+  limit_ids: "{{ [battery_voltage, battery_discharge_limit] | reject('eq', '') | list }}"
   peak_threshold: !input peak_threshold
   battery_price: !input battery_price
   rt_eff: !input round_trip_efficiency
@@ -403,13 +426,15 @@ actions:
   # ---- Hourly data for the last 30 days: import, cost and battery SOC ----
   - action: recorder.get_statistics
     data:
-      statistic_ids: "{{ grid_import + import_cost + [battery_soc] }}"
+      statistic_ids: "{{ grid_import + import_cost + ([battery_soc] if battery_soc != '' else []) + limit_ids }}"
       start_time: "{{ (today_at('00:00') - timedelta(days=30)).isoformat() }}"
       end_time: "{{ today_start }}"
       period: hour
       types:
         - change
         - min
+        - max
+        - mean
       units:
         energy: kWh
     response_variable: hourly
@@ -431,6 +456,14 @@ actions:
             {% set ns.soc = dict(ns.soc, **{r.start | string: r.min | float}) %}
           {% endif %}
         {% endfor %}
+        {# Most the battery can supply in an hour: BMS discharge limit × voltage,
+           capped at the inverter rating (from the GoodWe model name, e.g. GW5000S-BP) #}
+        {% set n = (device_attr(battery_inverter, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
+        {% set inv_kw = (n[0] | int / 1000) if n else 5 %}
+        {% set vs = hourly.statistics.get(battery_voltage, []) | map(attribute='mean') | select('number') | list %}
+        {% set dl = hourly.statistics.get(battery_discharge_limit, []) | map(attribute='max') | select('number') | list %}
+        {% set v = (vs | sum / vs | count) if vs | count > 0 else 0 %}
+        {% set dis_kw = [inv_kw, v * (dl | max) / 1000] | min if v > 0 and dl | count > 0 and dl | max > 0 else inv_kw %}
         {% set a = namespace(by_day={}, pk_kwh=0, pk_cost=0, ch_kwh=0, ch_cost=0, empty_kwh=0) %}
         {% for k, kwh in ns.imp.items() %}
           {% set c = ns.cost.get(k, 0) %}
@@ -439,8 +472,10 @@ actions:
               {% set a.pk_kwh = a.pk_kwh + kwh %}{% set a.pk_cost = a.pk_cost + c %}
               {% if ns.soc.get(k, 100) <= reserve + 2 %}
                 {% set day = as_local(as_datetime(k)).strftime('%Y-%m-%d') %}
-                {% set a.by_day = dict(a.by_day, **{day: a.by_day.get(day, 0) + kwh}) %}
-                {% set a.empty_kwh = a.empty_kwh + kwh %}
+                {# only the part a battery could have supplied in that hour #}
+                {% set coverable = [kwh, dis_kw] | min %}
+                {% set a.by_day = dict(a.by_day, **{day: a.by_day.get(day, 0) + coverable}) %}
+                {% set a.empty_kwh = a.empty_kwh + coverable %}
               {% endif %}
             {% else %}
               {% set a.ch_kwh = a.ch_kwh + kwh %}{% set a.ch_cost = a.ch_cost + c %}
@@ -495,6 +530,7 @@ actions:
             'empty_days': a.by_day | count,
             'peak_p': (peak_p * 100) | round(1), 'cheap_p': (cheap_p * 100) | round(1),
             'export_p': (export_p * 100) | round(1),
+            'dis_kw': dis_kw | round(1),
             'opts': out.opts,
             'solar_days': s.n, 'solar_need': (s.need | max) | round(1) if s.n > 0 else 0} }}
 
@@ -554,7 +590,7 @@ actions:
                ~ ' kWh at peak (avg ' ~ g.peak_p ~ 'p, cheap rate avg ' ~ g.cheap_p ~ 'p, export avg '
                ~ g.export_p ~ 'p), of which '
                ~ g.empty_kwh ~ ' kWh on ' ~ g.empty_days ~ ' days with the battery already at its '
-               ~ g.reserve ~ '% reserve.'] %}
+               ~ g.reserve ~ '% reserve that a battery could have supplied (up to ' ~ g.dis_kw ~ ' kW).'] %}
             {% if g.empty_kwh > 0 %}
               {% for o in g.opts %}
                 {% set ns.lines = ns.lines + ['+' ~ o.extra ~ ' kWh usable (≈£' ~ o.cost ~ '): would have covered '

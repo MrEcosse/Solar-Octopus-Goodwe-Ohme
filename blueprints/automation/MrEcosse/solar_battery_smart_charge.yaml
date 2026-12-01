@@ -68,22 +68,15 @@ blueprint:
       name: Battery inverter (GoodWe)
       icon: mdi:battery-charging
       input:
-        operation_mode:
-          name: Inverter operation mode
-          selector:
-            entity:
-              filter:
-                domain: select
-                integration: goodwe
-        dod_on_grid:
-          name: Depth of discharge (on-grid)
+        battery_inverter:
+          name: Battery inverter
           description: >
-            The minimum SOC is read from this (100 − DoD). It is also used to hold the
-            battery overnight (no discharge during off-peak) and while the car charges.
+            The GoodWe inverter the battery is connected to (e.g. GW5000S-BP). Its
+            operation mode, depth of discharge, battery charge level, health,
+            voltage and charge/discharge limits are found automatically.
           selector:
-            entity:
+            device:
               filter:
-                domain: number
                 integration: goodwe
         normal_dod_helper:
           name: Normal depth of discharge (helper)
@@ -95,23 +88,6 @@ blueprint:
             entity:
               filter:
                 domain: input_number
-        battery_soc:
-          name: Battery state of charge
-          selector:
-            entity:
-              filter:
-                domain: sensor
-                integration: goodwe
-                device_class: battery
-        battery_soh:
-          name: Battery state of health (optional)
-          description: GoodWe "Battery State of Health" — scales the capacity below.
-          default: ""
-          selector:
-            entity:
-              filter:
-                domain: sensor
-                integration: goodwe
         battery_capacity_kwh:
           name: Battery capacity (kWh, nominal)
           description: >
@@ -130,9 +106,9 @@ blueprint:
           description: >
             How fast the battery charges in Eco charge mode. The GoodWe integration
             always charges at full power, so the blueprint starts charging late enough
-            to finish just before off-peak ends. Leave at 0 to use the inverter rating
-            from its model name (GW5000S-BP → 5 kW); lower it if your batteries limit
-            the charge current.
+            to finish just before off-peak ends. Leave at 0 to work it out from the
+            battery charge limit × voltage, capped at the inverter rating from its
+            model name (GW5000S-BP → 5 kW).
           default: 0
           selector:
             number:
@@ -342,9 +318,8 @@ max: 10
 
 trigger_variables:
   t_off_peak: !input off_peak
-  t_soc: !input battery_soc
+  t_inverter: !input battery_inverter
   t_target: !input target_soc_helper
-  t_mode: !input operation_mode
   t_cap: !input battery_capacity_kwh
   t_rate: !input charge_rate_kw
   t_buffer: !input finish_buffer_h
@@ -354,6 +329,11 @@ triggers:
   # Start charging late enough to finish just before off-peak ends
   - trigger: template
     value_template: >
+      {% set ents = device_entities(t_inverter) %}
+      {% set t_mode = (ents | select('match', 'select\\.') | list + [''])[0] %}
+      {% set t_soc = (ents | select('match', 'sensor\\..*battery_state_of_charge') | list + [''])[0] %}
+      {% set t_volt = (ents | select('match', 'sensor\\..*battery_voltage') | list + [''])[0] %}
+      {% set t_chg_lim = (ents | select('match', 'sensor\\..*battery_charge_limit') | list + [''])[0] %}
       {% set e = state_attr(t_off_peak, 'current_end') %}
       {% set soc = states(t_soc) | float(100) %}
       {% set tgt = states(t_target) | float(0) %}
@@ -362,8 +342,11 @@ triggers:
         {% set e = as_datetime(e) if e is string else e %}
         {% set rate = t_rate | float(0) %}
         {% if rate <= 0 %}
-          {% set n = (device_attr(t_mode, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
+          {% set n = (device_attr(t_inverter, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
           {% set rate = (n[0] | int / 1000) if n else 5 %}
+          {% set v = states(t_volt) | float(0) if t_volt != '' else 0 %}
+          {% set a = states(t_chg_lim) | float(0) if t_chg_lim != '' else 0 %}
+          {% if v > 0 and a > 0 %}{% set rate = [rate, v * a / 1000] | min %}{% endif %}
         {% endif %}
         {% set hours = (tgt - soc) / 100 * t_cap / t_eff / rate %}
         {{ now() >= e - timedelta(hours=hours + t_buffer | float(0.5) + 0.25) }}
@@ -372,12 +355,16 @@ triggers:
   # Target reached: stop charging and hold
   - trigger: template
     value_template: >
-      {{ is_state(t_mode, 'eco_charge') and is_state(t_off_peak, 'on')
+      {% set ents = device_entities(t_inverter) %}
+      {% set t_mode = (ents | select('match', 'select\\.') | list + [''])[0] %}
+      {% set t_soc = (ents | select('match', 'sensor\\..*battery_state_of_charge') | list + [''])[0] %}
+      {{ t_mode != '' and is_state(t_mode, 'eco_charge') and is_state(t_off_peak, 'on')
          and states(t_soc) | float(0) >= states(t_target) | float(101) }}
     id: target_reached
-  - trigger: state
-    entity_id: !input dod_on_grid
-    id: dod_changed
+  # Hourly check that picks up changes you make to the depth of discharge
+  - trigger: time_pattern
+    minutes: 45
+    id: tick
   - trigger: state
     entity_id: !input off_peak
     from: "off"
@@ -404,11 +391,43 @@ triggers:
 
 variables:
   off_peak: !input off_peak
-  operation_mode: !input operation_mode
-  dod_on_grid: !input dod_on_grid
+  battery_inverter: !input battery_inverter
+  # Find the inverter's entities by their standard names
+  inv: >
+    {% set ents = device_entities(battery_inverter) %}
+    {% set ns = namespace(r={}) %}
+    {% for key, dom, pat in [('mode', 'select', ''), ('dod', 'number', 'depth_of_discharge'),
+                             ('soc', 'sensor', 'battery_state_of_charge'),
+                             ('soh', 'sensor', 'battery_state_of_health'),
+                             ('volt', 'sensor', 'battery_voltage'),
+                             ('chg', 'sensor', 'battery_charge_limit'),
+                             ('dis', 'sensor', 'battery_discharge_limit')] %}
+      {% set found = ents | select('match', dom ~ '\\..*' ~ pat) | list %}
+      {% if found | count == 0 and pat != '' %}
+        {# fall back to the friendly name, in case the entity ID was renamed #}
+        {% set words = pat | replace('_', ' ') %}
+        {% set f = namespace(l=[]) %}
+        {% for e in ents | select('match', dom ~ '\\.') %}
+          {% if words in (state_attr(e, 'friendly_name') or '') | lower %}{% set f.l = f.l + [e] %}{% endif %}
+        {% endfor %}
+        {% set found = f.l %}
+      {% endif %}
+      {% set ns.r = dict(ns.r, **{key: found[0] if found else ''}) %}
+    {% endfor %}
+    {{ ns.r }}
+  operation_mode: "{{ inv.mode }}"
+  dod_on_grid: "{{ inv.dod }}"
   normal_dod_helper: !input normal_dod_helper
-  battery_soc: !input battery_soc
-  battery_soh: !input battery_soh
+  battery_soc: "{{ inv.soc }}"
+  battery_soh: "{{ inv.soh }}"
+  battery_voltage: "{{ inv.volt }}"
+  battery_charge_limit: "{{ inv.chg }}"
+  battery_discharge_limit: "{{ inv.dis }}"
+  inverter_kw: >
+    {% set n = (device_attr(battery_inverter, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
+    {{ (n[0] | int / 1000) if n else 5 }}
+  limit_ids: >
+    {{ [battery_voltage, battery_charge_limit, battery_discharge_limit] | reject('eq', '') | list }}
   cap_nominal: !input battery_capacity_kwh
   charge_eff: !input charge_efficiency
   discharge_eff: !input discharge_efficiency
@@ -447,13 +466,29 @@ variables:
     {{ [ 100 - floor, 0 ] | max }}
 
 actions:
+  - if:
+      - condition: template
+        value_template: "{{ inv.mode == '' or inv.dod == '' or inv.soc == '' }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: battery_smart_charge_setup
+          title: Battery smart charge — setup problem
+          message: >
+            Couldn't find these on the selected inverter:
+            {{ ['operation mode' if inv.mode == '' else '', 'depth of discharge' if inv.dod == '' else '',
+                'battery state of charge' if inv.soc == '' else ''] | select | join(', ') }}.
+            Check you picked the battery inverter, and that these entities are enabled.
+      - stop: Inverter entities not found
   # Remember your normal DoD: only changes outside off-peak, with the car not charging
   - if:
       - condition: template
         value_template: >
           {% set d = states(dod_on_grid) | float(0) %}
-          {{ (trigger.id == 'dod_changed' or states(normal_dod_helper) | float(0) <= 0)
-             and not in_cheap_window and not car_charging
+          {% set since_change = (now() - states[off_peak].last_changed).total_seconds()
+               if states[off_peak] is not none else 99999 %}
+          {{ (trigger.id in ['tick', 'car_on'] or states(normal_dod_helper) | float(0) <= 0)
+             and not in_cheap_window and not car_charging and since_change > 1800
              and d > 0 and d != states(normal_dod_helper) | float(-1) }}
     then:
       - action: input_number.set_value
@@ -502,12 +537,14 @@ actions:
           - action: recorder.get_statistics
             continue_on_error: true
             data:
-              statistic_ids: "{{ signs.keys() | list }}"
+              statistic_ids: "{{ signs.keys() | list + limit_ids }}"
               start_time: "{{ window.hist_start }}"
               end_time: "{{ window.hist_end }}"
               period: hour
               types:
                 - change
+                - max
+                - mean
               units:
                 energy: kWh
             response_variable: st
@@ -556,6 +593,19 @@ actions:
                   {{ out.l }}
                 {% endif %}
 
+          # ---- Battery power limits: highest BMS limits seen × average voltage,
+          #      capped at the inverter rating ----
+          - variables:
+              limits: >
+                {% set stats = st.statistics if st is defined and st.statistics is defined else {} %}
+                {% set vs = stats.get(battery_voltage, []) | map(attribute='mean') | select('number') | list %}
+                {% set v = (vs | sum / vs | count) if vs | count > 0 else 0 %}
+                {% set cl = stats.get(battery_charge_limit, []) | map(attribute='max') | select('number') | list %}
+                {% set dl = stats.get(battery_discharge_limit, []) | map(attribute='max') | select('number') | list %}
+                {% set chg = [inverter_kw, v * (cl | max) / 1000] | min if v > 0 and cl | count > 0 and cl | max > 0 else inverter_kw %}
+                {% set dis = [inverter_kw, v * (dl | max) / 1000] | min if v > 0 and dl | count > 0 and dl | max > 0 else inverter_kw %}
+                {{ {'chg_kw': chg | round(2), 'dis_kw': dis | round(2)} }}
+
           # ---- Simulate tomorrow and work out the target ----
           - variables:
               plan: >
@@ -579,7 +629,7 @@ actions:
                     {% set frac = [ (b - a).total_seconds() / 3600, 0 ] | max %}
                     {% set load = profile[as_local(t).hour] * frac %}
                     {% set pv = ns.w.get((as_timestamp(t) | int) | string, 0) / 1000 * confidence * frac %}
-                    {% set ns.rows = ns.rows + [[load, pv]] %}
+                    {% set ns.rows = ns.rows + [[load, pv, frac]] %}
                     {% set ns.load = ns.load + load %}
                     {% set ns.pv = ns.pv + pv %}
                     {% if ns.cover == 'none' %}
@@ -594,7 +644,13 @@ actions:
                   {% set usable = cap * (100 - reserve) / 100 %}
                   {% for row in ns.rows | reverse %}
                     {% set net = row[0] - row[1] %}
-                    {% set d = net / discharge_eff if net > 0 else net * charge_eff %}
+                    {# the battery can only supply / absorb up to its power limits;
+                       load above the discharge limit is bought regardless #}
+                    {% if net > 0 %}
+                      {% set d = [net, limits.dis_kw * row[2]] | min / discharge_eff %}
+                    {% else %}
+                      {% set d = - ([-net, limits.chg_kw * row[2]] | min) * charge_eff %}
+                    {% endif %}
                     {% set ns.r = [ [ ns.r + d, 0 ] | max, usable ] | min %}
                   {% endfor %}
                   {% set need = ns.r + margin %}
@@ -652,7 +708,7 @@ actions:
               message: >
                 {% if plan.ok %}
                 Target {{ target_soc }}% (now {{ states(battery_soc) }}%, reserve {{ reserve }}%,
-                {{ cap }} kWh) · {% if charge.kwh_in > 0 %}{{ charge.kwh_in }} kWh to charge, timed to finish
+                {{ cap }} kWh, max {{ limits.chg_kw }}/{{ limits.dis_kw }} kW in/out) · {% if charge.kwh_in > 0 %}{{ charge.kwh_in }} kWh to charge, timed to finish
                 before off-peak ends.{% else %}no charging needed, holding overnight.{% endif %}
 
                 Tomorrow: use {{ plan.load }} kWh, solar {{ plan.pv }} kWh,

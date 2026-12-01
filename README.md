@@ -32,13 +32,13 @@ Every evening when off-peak starts:
 
 1. **Load profile** — your average house use for each hour of the day, from the last 28 days of Energy dashboard statistics, weighted towards the same day of the week (washing days, weekends). Car charging and solar-diversion loads (e.g. immersion heaters) are taken out.
 2. **Forecast** — tomorrow's hourly Forecast.Solar forecast, scaled by a confidence factor.
-3. **Simulation** — steps backwards through the day from the next off-peak start: morning shortfalls, daytime solar surplus refilling the battery, evening shortfalls, with charge/discharge losses and the battery's usable size.
+3. **Simulation** — steps backwards through the day from the next off-peak start: morning shortfalls, daytime solar surplus refilling the battery, evening shortfalls, with charge/discharge losses, the battery's usable size and its power limits (BMS charge/discharge limit × battery voltage, capped at the inverter rating read from the model name). Load above the discharge limit is treated as bought regardless.
 4. **Target** — the lowest charge level that avoids peak-rate import (capped at full), plus a safety margin and your reserve. The reserve is read from the inverter's depth of discharge; capacity is scaled by battery state of health.
 
 Then overnight:
 
 - The battery is **held** (no discharge) using the depth-of-discharge floor, so the house runs on cheap grid power.
-- **Eco charge** starts late enough to finish just before off-peak ends (the current GoodWe integration always charges at full power, so starting late is the gentle option) and stops at the target.
+- **Eco charge** starts late enough to finish just before off-peak ends, based on the battery's charge limit (the current GoodWe integration always charges at full power, so starting late is the gentle option) and stops at the target.
 - When off-peak ends the inverter returns to **General** (self-use) with your normal depth of discharge.
 
 During the day, while the Ohme is charging, the depth of discharge is set to 0 so the battery doesn't empty into the car.
@@ -46,6 +46,10 @@ During the day, while the Ohme is charging, the depth of discharge is set to 0 s
 **Vacation:** once the vacation flag has been in its current state for 2+ days, only those days are used for the profile. Before that a vacation factor applies.
 
 **Dry run:** works everything out and sends the nightly notification without changing any inverter settings. Recommended for the first few days.
+
+### Setup
+
+Pick your **battery inverter** (the GoodWe device the battery is on). The blueprint finds its operation mode, depth of discharge, battery charge level, state of health, voltage and charge/discharge limits by their standard names. If any of the required ones can't be found you get a notification saying which. Some GoodWe sensors are disabled by default — enable the battery voltage and limit sensors for the power limits to be used.
 
 ### Helpers to create
 
@@ -61,7 +65,7 @@ Runs nightly (and catches up after a restart). Per day, from long-term statistic
 - Actually cost = import cost − export payments (− diverted energy × optional gas-equivalent value)
 - Reported for yesterday and the last 7, 30 and 365 days, with self-sufficiency and a projected yearly saving.
 
-**Extra storage analysis** (last 30 days, hourly): peak-rate power bought while the battery was already at its reserve, the yearly saving and payback for 2.5–10 kWh more usable storage (charged from whichever is cheaper: lost export payments or the cheap rate), and days where exported solar could have covered all grid use.
+**Extra storage analysis** (last 30 days, hourly): peak-rate power bought while the battery was already at its reserve (only the part a battery could supply within its discharge limit), the yearly saving and payback for 2.5–10 kWh more usable storage (charged from whichever is cheaper: lost export payments or the cheap rate), and days where exported solar could have covered all grid use.
 
 Notifications go to the Home Assistant bell and, optionally, to companion app devices.
 
@@ -69,5 +73,5 @@ Notifications go to the Home Assistant bell and, optionally, to companion app de
 
 - Forecast.Solar's free tier is hourly, so short dips average out.
 - The target is set once at the start of off-peak.
-- The storage analysis doesn't account for the inverter's maximum discharge power.
+- Power limits are applied per hour, so short spikes within an hour (kettle plus oven) aren't seen.
 - Written for tariffs with a flat peak rate. See [docs/roadmap.md](docs/roadmap.md) for time-varying tariffs and other ideas.
