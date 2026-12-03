@@ -41,6 +41,8 @@ Then overnight:
 - **Eco charge** starts late enough to finish just before off-peak ends, based on the battery's charge limit (the current GoodWe integration always charges at full power, so starting late is the gentle option) and stops at the target.
 - When off-peak ends the inverter returns to **General** (self-use) with your normal depth of discharge.
 
+The nightly notification also looks back at the day just ending: last night's target and the level reached by the end of off-peak, expected v actual house use, forecast v actual solar, and when (if) the battery reached its reserve and how much was then bought at peak.
+
 During the day, while the Ohme is charging, the depth of discharge is set to 0 so the battery doesn't empty into the car.
 
 **Vacation:** once the vacation flag has been in its current state for 2+ days, only those days are used for the profile. Before that a vacation factor applies.

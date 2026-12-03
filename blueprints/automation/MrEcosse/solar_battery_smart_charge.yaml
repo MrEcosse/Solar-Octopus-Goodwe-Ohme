@@ -27,7 +27,11 @@ blueprint:
     4. The result, plus a safety margin and your reserve (read from the inverter's
     depth of discharge), is the target. Battery size is scaled by state of health.
 
-    5. Overnight the battery is held (no discharge) using the depth-of-discharge
+    5. The nightly notification also looks back at the day just ending: last
+    night's target and the level reached, expected v actual use, forecast v actual
+    solar, and when (if) the battery reached its reserve.
+
+    6. Overnight the battery is held (no discharge) using the depth-of-discharge
     setting. Eco charge is started late enough to finish just before off-peak ends,
     and stopped when the target is reached. (The current GoodWe integration has no
     Eco mode power/SOC entities, so charging itself is at full power.)
@@ -447,6 +451,8 @@ variables:
   vacation_flag: !input vacation_flag
   vacation_factor: !input vacation_factor
   target_soc_helper: !input target_soc_helper
+  # last night's target, read before tonight's plan overwrites it
+  prev_target: "{{ states(target_soc_helper) | float(-1) }}"
   dry_run: !input dry_run
 
   vacation_on: "{{ vacation_flag != '' and is_state(vacation_flag, 'on') }}"
@@ -522,8 +528,10 @@ actions:
                 {# Use only days in the current mode once there are at least 2 #}
                 {% set mode_only = since is not none and in_mode >= 2 %}
                 {% set days = [in_mode, history_days | int] | min if mode_only else history_days | int %}
-                {{ {'m0': m0.isoformat(), 'm1': m1.isoformat(),
+                {% set d0 = m0 - timedelta(days=1) %}
+                {{ {'m0': m0.isoformat(), 'm1': m1.isoformat(), 'd0': d0.isoformat(),
                     'dow': as_local(m0).weekday(), 'dow_name': as_local(m0).strftime('%A'),
+                    'today_dow': as_local(d0).weekday(),
                     'hist_start': (hist_end - timedelta(days=days)).isoformat(),
                     'hist_end': hist_end.isoformat(),
                     'days': days, 'mode_only': mode_only} }}
@@ -537,12 +545,13 @@ actions:
           - action: recorder.get_statistics
             continue_on_error: true
             data:
-              statistic_ids: "{{ signs.keys() | list + limit_ids }}"
+              statistic_ids: "{{ signs.keys() | list + limit_ids + ([battery_soc] if battery_soc != '' else []) }}"
               start_time: "{{ window.hist_start }}"
               end_time: "{{ window.hist_end }}"
               period: hour
               types:
                 - change
+                - min
                 - max
                 - mean
               units:
@@ -559,12 +568,22 @@ actions:
               resolution: hourly
             response_variable: fc
 
+          # ---- Today's forecast, for the look back at how today went ----
+          - action: forecast_solar.get_forecast
+            continue_on_error: true
+            data:
+              config_entry: "{{ forecast_entry }}"
+              start: "{{ as_datetime(window.d0).replace(minute=0, second=0).strftime('%Y-%m-%d %H:%M:%S') }}"
+              end: "{{ as_datetime(window.hist_end).strftime('%Y-%m-%d %H:%M:%S') }}"
+              resolution: hourly
+            response_variable: fc_today
+
           # ---- Average house load for each hour of the day (kWh) ----
           - variables:
               # Each hour blends the same-weekday average with the all-days
               # average, trusting the weekday more as more examples build up
-              profile: >
-                {% set ns = namespace(p=[0] * 24, q=[0] * 24, c=[0] * 24, n=0) %}
+              profiles: >
+                {% set ns = namespace(p=[0] * 24, q=[0] * 24, c=[0] * 24, q2=[0] * 24, c2=[0] * 24, n=0) %}
                 {% set first = (signs.keys() | list)[0] if signs | count > 0 else '' %}
                 {% if st is defined and st.statistics is defined %}
                   {% for sid, sign in signs.items() %}
@@ -577,21 +596,30 @@ actions:
                         {% set ns.q = ns.q[:h] + [ns.q[h] + v] + ns.q[h + 1:] %}
                         {% if sid == first %}{% set ns.c = ns.c[:h] + [ns.c[h] + 1] + ns.c[h + 1:] %}{% endif %}
                       {% endif %}
+                      {% if t.weekday() == window.today_dow %}
+                        {% set ns.q2 = ns.q2[:h] + [ns.q2[h] + v] + ns.q2[h + 1:] %}
+                        {% if sid == first %}{% set ns.c2 = ns.c2[:h] + [ns.c2[h] + 1] + ns.c2[h + 1:] %}{% endif %}
+                      {% endif %}
                       {% set ns.n = ns.n + 1 %}
                     {% endfor %}
                   {% endfor %}
                 {% endif %}
-                {% if ns.n == 0 %}[]{% else %}
-                  {% set out = namespace(l=[]) %}
+                {% if ns.n == 0 %}{{ {'next': [], 'today': []} }}{% else %}
+                  {% set out = namespace(l=[], t=[]) %}
                   {% for h in range(24) %}
                     {% set all_avg = ns.p[h] / window.days %}
                     {% set n = ns.c[h] %}
                     {% set w = n / (n + 2) %}
                     {% set day_avg = ns.q[h] / n if n > 0 else all_avg %}
                     {% set out.l = out.l + [ ([w * day_avg + (1 - w) * all_avg, 0] | max) | round(3) ] %}
+                    {% set n2 = ns.c2[h] %}
+                    {% set w2 = n2 / (n2 + 2) %}
+                    {% set day2 = ns.q2[h] / n2 if n2 > 0 else all_avg %}
+                    {% set out.t = out.t + [ ([w2 * day2 + (1 - w2) * all_avg, 0] | max) | round(3) ] %}
                   {% endfor %}
-                  {{ out.l }}
+                  {{ {'next': out.l, 'today': out.t} }}
                 {% endif %}
+              profile: "{{ profiles.next }}"
 
           # ---- Battery power limits: highest BMS limits seen × average voltage,
           #      capped at the inverter rating ----
@@ -605,6 +633,62 @@ actions:
                 {% set chg = [inverter_kw, v * (cl | max) / 1000] | min if v > 0 and cl | count > 0 and cl | max > 0 else inverter_kw %}
                 {% set dis = [inverter_kw, v * (dl | max) / 1000] | min if v > 0 and dl | count > 0 and dl | max > 0 else inverter_kw %}
                 {{ {'chg_kw': chg | round(2), 'dis_kw': dis | round(2)} }}
+
+          # ---- How today went: predicted v actual, from cheap-rate end to now ----
+          - variables:
+              review: >
+                {% set stats = st.statistics if st is defined and st.statistics is defined else {} %}
+                {% set d0 = as_datetime(window.d0) %}
+                {% set h0 = d0.replace(minute=0, second=0, microsecond=0) %}
+                {% set hend = as_datetime(window.hist_end) %}
+                {% set ns = namespace(use=0, sol=0, rows=0, imp={}, soc={}, soc_end=none) %}
+                {% for sid, sign in signs.items() %}
+                  {% for row in stats.get(sid, []) %}
+                    {% set t = as_local(as_datetime(row.start) if row.start is string else row.start) %}
+                    {% if t >= h0 %}
+                      {% set frac = ((t + timedelta(hours=1) - ([t, d0] | max)).total_seconds() / 3600) %}
+                      {% set v = (row.change | float(0)) * sign * frac %}
+                      {% set ns.use = ns.use + v %}
+                      {% set ns.rows = ns.rows + 1 %}
+                      {% if sid in solar_energy %}{% set ns.sol = ns.sol + v %}{% endif %}
+                      {% if sid in grid_import %}
+                        {% set k = t.isoformat() %}
+                        {% set ns.imp = dict(ns.imp, **{k: ns.imp.get(k, 0) + v}) %}
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                {% endfor %}
+                {% for row in stats.get(battery_soc, []) %}
+                  {% set t = as_local(as_datetime(row.start) if row.start is string else row.start) %}
+                  {% if t >= h0 and row.min is number %}
+                    {% set ns.soc = dict(ns.soc, **{t.isoformat(): row.min}) %}
+                    {% if t == h0 and row.max is number %}{% set ns.soc_end = row.max %}{% endif %}
+                  {% endif %}
+                {% endfor %}
+                {% set e = namespace(at='', kwh=0) %}
+                {% for k in ns.soc.keys() | list | sort %}
+                  {% if ns.soc[k] <= reserve + 2 %}
+                    {% if e.at == '' %}{% set e.at = as_datetime(k).strftime('%H:%M') %}{% endif %}
+                    {% set e.kwh = e.kwh + ns.imp.get(k, 0) %}
+                  {% endif %}
+                {% endfor %}
+                {% set p = namespace(use=0) %}
+                {% if profiles.today | count == 24 %}
+                  {% set steps = ((hend - h0).total_seconds() / 3600) | int %}
+                  {% for i in range(steps) %}
+                    {% set t = h0 + timedelta(hours=i) %}
+                    {% set frac = ((t + timedelta(hours=1) - ([t, d0] | max)).total_seconds() / 3600) %}
+                    {% set p.use = p.use + profiles.today[as_local(t).hour] * frac %}
+                  {% endfor %}
+                {% endif %}
+                {% set fsol = fc_today.wh_period.values() | map('float', 0) | sum / 1000
+                   if fc_today is defined and fc_today.wh_period is defined else none %}
+                {{ {'ok': ns.rows > 0,
+                    'use': ns.use | round(1), 'expected': p.use | round(1),
+                    'solar': ns.sol | round(1), 'forecast': fsol | round(1) if fsol is not none else none,
+                    'soc_end': ns.soc_end | round(0) | int if ns.soc_end is not none else none,
+                    'empty_at': e.at, 'peak_after': e.kwh | round(1),
+                    'until': hend.strftime('%H:%M')} }}
 
           # ---- Simulate tomorrow and work out the target ----
           - variables:
@@ -711,6 +795,15 @@ actions:
                 {{ cap }} kWh, max {{ limits.chg_kw }}/{{ limits.dis_kw }} kW in/out) · {% if charge.kwh_in > 0 %}{{ charge.kwh_in }} kWh to charge, timed to finish
                 before off-peak ends.{% else %}no charging needed, holding overnight.{% endif %}
 
+                {% if review.ok %}
+                Today (to {{ review.until }}):
+                {%- if prev_target >= 0 %} target was {{ prev_target | int }}%
+                {%- if review.soc_end is not none %}, reached {{ review.soc_end }}% by the end of off-peak{% endif %}.{% endif %}
+                Used {{ review.use }} kWh (expected {{ review.expected }}),
+                solar {{ review.solar }} kWh{% if review.forecast is not none %} (forecast {{ review.forecast }}){% endif %}.
+                {% if review.empty_at %}Battery reached its reserve at {{ review.empty_at }}, then bought {{ review.peak_after }} kWh at peak.{% else %}Battery lasted until off-peak.{% endif %}
+
+                {% endif %}
                 Tomorrow: use {{ plan.load }} kWh, solar {{ plan.pv }} kWh,
                 solar takes over ~{{ plan.cover }} (morning gap {{ plan.morning }} kWh),
                 battery needed {{ plan.need }} kWh.
