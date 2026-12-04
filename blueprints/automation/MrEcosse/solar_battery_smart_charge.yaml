@@ -36,6 +36,11 @@ blueprint:
     and stopped when the target is reached. (The current GoodWe integration has no
     Eco mode power/SOC entities, so charging itself is at full power.)
 
+    If your inverter doesn't offer "eco_charge" (e.g. GW5000S-BP: general, off_grid,
+    backup, eco), set one Eco (time-of-use) charge slot in the GoodWe app covering
+    the off-peak window, charging to 100%. The blueprint switches to "eco" to start
+    charging and back to "general" at the target.
+
 
     **Vacation:** when the vacation flag has been in its current state for a couple
     of days, only those days are used, so the profile follows how the house is used
@@ -342,7 +347,7 @@ triggers:
       {% set soc = states(t_soc) | float(100) %}
       {% set tgt = states(t_target) | float(0) %}
       {% if is_state(t_off_peak, 'on') and e and soc < tgt
-            and not is_state(t_mode, 'eco_charge') %}
+            and states(t_mode) not in ['eco', 'eco_charge'] %}
         {% set e = as_datetime(e) if e is string else e %}
         {% set rate = t_rate | float(0) %}
         {% if rate <= 0 %}
@@ -362,7 +367,7 @@ triggers:
       {% set ents = device_entities(t_inverter) %}
       {% set t_mode = (ents | select('match', 'select\\.') | list + [''])[0] %}
       {% set t_soc = (ents | select('match', 'sensor\\..*battery_state_of_charge') | list + [''])[0] %}
-      {{ t_mode != '' and is_state(t_mode, 'eco_charge') and is_state(t_off_peak, 'on')
+      {{ t_mode != '' and states(t_mode) in ['eco', 'eco_charge'] and is_state(t_off_peak, 'on')
          and states(t_soc) | float(0) >= states(t_target) | float(101) }}
     id: target_reached
   # Hourly check that picks up changes you make to the depth of discharge
@@ -831,7 +836,11 @@ actions:
             target:
               entity_id: "{{ operation_mode }}"
             data:
-              option: eco_charge
+              # "eco_charge" where offered; otherwise "eco", which runs the
+              # charge slot stored on the inverter (set once in the GoodWe app)
+              option: >
+                {{ 'eco_charge' if 'eco_charge' in (state_attr(operation_mode, 'options') or [])
+                   else 'eco' }}
 
       # ===== Target reached: back to General and hold at this level =====
       - conditions:
