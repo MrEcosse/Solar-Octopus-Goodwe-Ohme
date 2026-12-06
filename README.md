@@ -57,6 +57,10 @@ Pick your **battery inverter** (the GoodWe device the battery is on). The bluepr
 
 Some GoodWe inverters (e.g. GW5000S-BP) only offer **general, off_grid, backup, eco** in Home Assistant. For these, set one **Eco (time-of-use) charge slot** in the GoodWe app covering the off-peak window (e.g. 23:30–05:30, charge, to 100%). The blueprint then switches the mode to **eco** to start charging and back to **general** when the target is reached. Keeping the slot inside off-peak means the battery never charges from the grid at peak rate if the mode is ever left on eco.
 
+### Control charging off (fixed Eco slot)
+
+If you can't control charging from Home Assistant (for example the slot is wiped whenever the mode changes), turn **Control charging** off and keep the inverter in Eco with a fixed charge slot. The blueprint then never changes the operation mode, still stops the car draining the battery during the day, and the nightly notification (marked PLAN ONLY) shows the target it would have set, which helps you choose the slot's charge level for the season.
+
 ### Helpers to create
 
 - Number — *normal depth of discharge* (0–100, filled in automatically)

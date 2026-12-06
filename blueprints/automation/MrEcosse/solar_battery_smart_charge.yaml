@@ -306,6 +306,17 @@ blueprint:
               min: 0
               max: 1
               step: 0.05
+        control_charging:
+          name: Control charging
+          description: >
+            On: the blueprint charges the battery to tonight's target. Off: it never
+            changes the operation mode — leave the inverter in Eco with a fixed charge
+            slot set in the GoodWe app — and only blocks the car from draining the
+            battery during the day, plus the nightly plan and look-back (showing the
+            target it would have set).
+          default: true
+          selector:
+            boolean: {}
         dry_run:
           name: Dry run
           description: >
@@ -459,6 +470,7 @@ variables:
   # last night's target, read before tonight's plan overwrites it
   prev_target: "{{ states(target_soc_helper) | float(-1) }}"
   dry_run: !input dry_run
+  control_charging: !input control_charging
 
   vacation_on: "{{ vacation_flag != '' and is_state(vacation_flag, 'on') }}"
   car_charging: "{{ is_state(car_status, car_charging_state) }}"
@@ -766,7 +778,7 @@ actions:
           # starts Eco charge later if the target is above the current level
           - if:
               - condition: template
-                value_template: "{{ not dry_run }}"
+                value_template: "{{ not dry_run and control_charging }}"
             then:
               - if:
                   - condition: template
@@ -793,7 +805,8 @@ actions:
           - action: persistent_notification.create
             data:
               notification_id: battery_smart_charge
-              title: "{{ 'DRY RUN — ' if dry_run }}Battery overnight charge"
+              title: >
+                {{ 'DRY RUN — ' if dry_run else ('PLAN ONLY — ' if not control_charging else '') }}Battery overnight charge
               message: >
                 {% if plan.ok %}
                 Target {{ target_soc }}% (now {{ states(battery_soc) }}%, reserve {{ reserve }}%,
@@ -825,7 +838,7 @@ actions:
           - condition: trigger
             id: charge_due
           - condition: template
-            value_template: "{{ not dry_run }}"
+            value_template: "{{ not dry_run and control_charging }}"
         sequence:
           - action: number.set_value
             target:
@@ -847,7 +860,7 @@ actions:
           - condition: trigger
             id: target_reached
           - condition: template
-            value_template: "{{ not dry_run }}"
+            value_template: "{{ not dry_run and control_charging }}"
         sequence:
           - action: select.select_option
             target:
@@ -869,7 +882,7 @@ actions:
         sequence:
           - if:
               - condition: template
-                value_template: "{{ states(operation_mode) != 'general' }}"
+                value_template: "{{ control_charging and states(operation_mode) != 'general' }}"
             then:
               - action: select.select_option
                 target:
