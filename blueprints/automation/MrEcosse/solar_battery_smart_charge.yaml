@@ -41,6 +41,12 @@ blueprint:
     the off-peak window, charging to 100%. The blueprint switches to "eco" to start
     charging and back to "general" at the target.
 
+    **Charge window action (ES/BP inverters, e.g. GW5000S-BP):** install the
+    goodwe_slot.py script from the repo as a shell_command and enter its action
+    name. The blueprint then writes the inverter's charge window directly: from now
+    to the end of off-peak, at the power needed to reach the target (gentle
+    charging), and clears it when the target is reached. The inverter stays in Eco.
+
 
     **Vacation:** when the vacation flag has been in its current state for a couple
     of days, only those days are used, so the profile follows how the house is used
@@ -317,6 +323,17 @@ blueprint:
           default: true
           selector:
             boolean: {}
+        charge_window_action:
+          name: Charge window action (optional)
+          description: >
+            For GoodWe ES/BP inverters where eco_charge doesn't work (e.g. GW5000S-BP).
+            The shell_command running goodwe_slot.py, e.g. shell_command.goodwe_slot
+            (see the README). When set (and Control charging is on), the blueprint
+            writes the charge window and power itself and never changes the
+            operation mode. Leave empty to use the operation mode instead.
+          default: ""
+          selector:
+            text: {}
         dry_run:
           name: Dry run
           description: >
@@ -471,6 +488,11 @@ variables:
   prev_target: "{{ states(target_soc_helper) | float(-1) }}"
   dry_run: !input dry_run
   control_charging: !input control_charging
+  window_action: !input charge_window_action
+  # write the charge window directly (inverter stays in Eco) instead of changing mode
+  use_window: "{{ control_charging and (window_action | default('') | trim) != '' }}"
+  # highest depth of discharge the inverter accepts (80 on the GW5000S-BP)
+  dod_max: "{{ state_attr(dod_on_grid, 'max') | float(100) | int }}"
 
   vacation_on: "{{ vacation_flag != '' and is_state(vacation_flag, 'on') }}"
   car_charging: "{{ is_state(car_status, car_charging_state) }}"
@@ -478,7 +500,8 @@ variables:
   normal_dod: >
     {% set saved = states(normal_dod_helper) | float(0) %}
     {% set now_dod = states(dod_on_grid) | float(0) %}
-    {{ (saved if saved > 0 else (now_dod if now_dod > 0 else 80)) | int }}
+    {% set mx = state_attr(dod_on_grid, 'max') | float(100) %}
+    {{ ([saved if saved > 0 else (now_dod if now_dod > 0 else 80), mx] | min) | int }}
   reserve: "{{ 100 - normal_dod }}"
   cap: >
     {% set h = states(battery_soh) | float(0) if battery_soh != '' else 0 %}
@@ -486,7 +509,7 @@ variables:
   # DoD that holds the battery at its current level (no discharge)
   hold_dod: >
     {% set floor = [ [ states(battery_soc) | float(0), states(target_soc_helper) | float(0) ] | max | int, 1 ] | max %}
-    {{ [ 100 - floor, 0 ] | max }}
+    {{ [ [ 100 - floor, 0 ] | max, dod_max ] | min }}
 
 actions:
   - if:
@@ -782,7 +805,7 @@ actions:
             then:
               - if:
                   - condition: template
-                    value_template: "{{ states(operation_mode) != 'general' }}"
+                    value_template: "{{ not use_window and states(operation_mode) != 'general' }}"
                 then:
                   - action: select.select_option
                     target:
@@ -796,12 +819,51 @@ actions:
                   value: >
                     {# hold at the current level: no overnight discharge #}
                     {% set floor = [ states(battery_soc) | float(0) | int, 1 ] | max %}
-                    {{ [ 100 - floor, 0 ] | max }}
+                    {{ [ [ 100 - floor, 0 ] | max, dod_max ] | min }}
           - variables:
               charge: >
                 {% set soc_now = states(battery_soc) | float(0) %}
                 {% set kwh_in = [ target_soc - soc_now, 0 ] | max / 100 * cap / charge_eff %}
                 {{ {'kwh_in': kwh_in | round(1)} }}
+              # Charge window: now to the end of off-peak, at the power that just
+              # reaches the target by (end - finish buffer). Power is a % of the
+              # inverter's rating (20% on a GW5000S-BP measured ~1 kW).
+              slot: >
+                {% set e = state_attr(off_peak, 'current_end') %}
+                {% set e = as_datetime(e) if e is string else e %}
+                {% if not e or charge.kwh_in <= 0 %}
+                  {{ {'set': false} }}
+                {% else %}
+                  {% set e = as_local(e) %}
+                  {% set hours = [ (e - now()).total_seconds() / 3600 - t_buffer | float(0.5), 0.5 ] | max %}
+                  {% set kw = charge.kwh_in / hours %}
+                  {% set pct = [ [ (kw / inverter_kw * 110) | round(0, 'ceil') | int, 10 ] | max, 100 ] | min %}
+                  {{ {'set': true, 'start': now().strftime('%H:%M'), 'end': e.strftime('%H:%M'),
+                      'power': pct, 'kw': (pct / 100 * inverter_kw) | round(1)} }}
+                {% endif %}
+          - if:
+              - condition: template
+                value_template: "{{ use_window and not dry_run and slot.set }}"
+            then:
+              - action: "{{ window_action | trim }}"
+                data:
+                  action: "set {{ slot.start }} {{ slot.end }} {{ slot.power }}"
+                response_variable: slot_result
+                continue_on_error: true
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ slot_result is not defined
+                         or '"ok": true' not in (slot_result.stdout | default('')) }}
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: battery_smart_charge_window
+                      title: Battery smart charge — charge window not set
+                      message: >
+                        Couldn't write the charge window with {{ window_action }}:
+                        {{ slot_result.stdout | default('no response') if slot_result is defined else 'no response' }}
+                        {{ slot_result.stderr | default('') if slot_result is defined else '' }}
           - action: persistent_notification.create
             data:
               notification_id: battery_smart_charge
@@ -810,8 +872,9 @@ actions:
               message: >
                 {% if plan.ok %}
                 Target {{ target_soc }}% (now {{ states(battery_soc) }}%, reserve {{ reserve }}%,
-                {{ cap }} kWh, max {{ limits.chg_kw }}/{{ limits.dis_kw }} kW in/out) · {% if charge.kwh_in > 0 %}{{ charge.kwh_in }} kWh to charge, timed to finish
-                before off-peak ends.{% else %}no charging needed, holding overnight.{% endif %}
+                {{ cap }} kWh, max {{ limits.chg_kw }}/{{ limits.dis_kw }} kW in/out) · {% if charge.kwh_in > 0 %}{{ charge.kwh_in }} kWh to charge
+                {%- if use_window and slot.set %}: window {{ slot.start }}–{{ slot.end }} at {{ slot.power }}% (~{{ slot.kw }} kW).
+                {%- else %}, timed to finish before off-peak ends.{% endif %}{% else %}no charging needed, holding overnight.{% endif %}
 
                 {% if review.ok %}
                 Today (to {{ review.until }}):
@@ -838,7 +901,7 @@ actions:
           - condition: trigger
             id: charge_due
           - condition: template
-            value_template: "{{ not dry_run and control_charging }}"
+            value_template: "{{ not dry_run and control_charging and not use_window }}"
         sequence:
           - action: number.set_value
             target:
@@ -862,11 +925,21 @@ actions:
           - condition: template
             value_template: "{{ not dry_run and control_charging }}"
         sequence:
-          - action: select.select_option
-            target:
-              entity_id: "{{ operation_mode }}"
-            data:
-              option: general
+          - if:
+              - condition: template
+                value_template: "{{ use_window }}"
+            then:
+              # clear the charge window (00:00-00:00); the inverter stays in Eco
+              - action: "{{ window_action | trim }}"
+                data:
+                  action: clear
+                continue_on_error: true
+            else:
+              - action: select.select_option
+                target:
+                  entity_id: "{{ operation_mode }}"
+                data:
+                  option: general
           - action: number.set_value
             target:
               entity_id: "{{ dod_on_grid }}"
@@ -882,13 +955,24 @@ actions:
         sequence:
           - if:
               - condition: template
-                value_template: "{{ control_charging and states(operation_mode) != 'general' }}"
+                value_template: "{{ control_charging and not use_window and states(operation_mode) != 'general' }}"
             then:
               - action: select.select_option
                 target:
                   entity_id: "{{ operation_mode }}"
                 data:
                   option: general
+          # Clear any charge window left over (e.g. after an Intelligent Octopus
+          # daytime slot), so it can't charge from the grid at peak rate tomorrow.
+          # The script does nothing if the window is already clear.
+          - if:
+              - condition: template
+                value_template: "{{ use_window and trigger.id == 'end' }}"
+            then:
+              - action: "{{ window_action | trim }}"
+                data:
+                  action: clear
+                continue_on_error: true
           - action: number.set_value
             target:
               entity_id: "{{ dod_on_grid }}"

@@ -57,6 +57,21 @@ Pick your **battery inverter** (the GoodWe device the battery is on). The bluepr
 
 Some GoodWe inverters (e.g. GW5000S-BP) only offer **general, off_grid, backup, eco** in Home Assistant. For these, set one **Eco (time-of-use) charge slot** in the GoodWe app covering the off-peak window (e.g. 23:30–05:30, charge, to 100%). The blueprint then switches the mode to **eco** to start charging and back to **general** when the target is reached. Keeping the slot inside off-peak means the battery never charges from the grid at peak rate if the mode is ever left on eco.
 
+### GoodWe ES/BP inverters (e.g. GW5000S-BP): charge window script
+
+On these inverters "eco_charge" (even in the experimental GoodWe integration) writes settings the inverter ignores. The SolarGo app instead writes a **charge window** (start, end, charge power %) with older commands. [`scripts/goodwe_slot.py`](scripts/goodwe_slot.py) sends exactly the same commands locally (UDP port 8899, no extra packages), and keeps the discharge window and its power limit unchanged.
+
+1. Copy `goodwe_slot.py` to `/config/scripts/` (File editor or Studio Code Server).
+2. Add to `configuration.yaml` (your inverter's IP) and restart:
+   ```yaml
+   shell_command:
+     goodwe_slot: "python3 /config/scripts/goodwe_slot.py --host 192.168.1.50 {{ action }}"
+   ```
+3. Test in Developer tools > Actions: `shell_command.goodwe_slot` with `action: status` (read only), then e.g. `action: set 23:30 05:30 70` — SolarGo should show the same.
+4. In the blueprint, keep **Control charging** on and set **Charge window action** to `shell_command.goodwe_slot`.
+
+The blueprint then writes a window from now to the end of off-peak at the power needed to reach the target (gentle charging; 20% ≈ 1 kW on a 5 kW inverter), clears it (00:00–00:00) when the target is reached, and clears any leftover window when off-peak ends. The inverter stays in Eco. Each save makes the inverter pause its control for about a minute, so the script skips writes that change nothing.
+
 ### Control charging off (fixed Eco slot)
 
 If you can't control charging from Home Assistant (for example the slot is wiped whenever the mode changes), turn **Control charging** off and keep the inverter in Eco with a fixed charge slot. The blueprint then never changes the operation mode, still stops the car draining the battery during the day, and the nightly notification (marked PLAN ONLY) shows the target it would have set, which helps you choose the slot's charge level for the season.
