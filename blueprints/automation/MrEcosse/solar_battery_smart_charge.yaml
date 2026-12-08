@@ -753,7 +753,7 @@ actions:
                     {% set frac = [ (b - a).total_seconds() / 3600, 0 ] | max %}
                     {% set load = profile[as_local(t).hour] * frac %}
                     {% set pv = ns.w.get((as_timestamp(t) | int) | string, 0) / 1000 * confidence * frac %}
-                    {% set ns.rows = ns.rows + [[load, pv, frac]] %}
+                    {% set ns.rows = ns.rows + [[load, pv, frac, as_local(t).strftime('%H:%M')]] %}
                     {% set ns.load = ns.load + load %}
                     {% set ns.pv = ns.pv + pv %}
                     {% if ns.cover == 'none' %}
@@ -781,8 +781,22 @@ actions:
                   {% set vac_adj = vacation_on and not window.mode_only %}
                   {% set need = need * (vacation_factor if vac_adj else 1) %}
                   {% set t = reserve + need / cap * 100 %}
+                  {% set tgt = [ [ t, reserve + 5 ] | max, 100 ] | min | round(0) | int %}
+                  {# Forwards pass from the target: when would the battery reach its reserve? #}
+                  {% set f = namespace(e=(tgt - reserve) / 100 * cap, at='') %}
+                  {% for row in ns.rows %}
+                    {% set net = row[0] - row[1] %}
+                    {% if net > 0 %}
+                      {% set f.e = f.e - [net, limits.dis_kw * row[2]] | min / discharge_eff %}
+                    {% else %}
+                      {% set f.e = [ f.e + ([-net, limits.chg_kw * row[2]] | min) * charge_eff, usable ] | min %}
+                    {% endif %}
+                    {% if f.e <= 0 and f.at == '' %}{% set f.at = row[3] %}{% endif %}
+                    {% set f.e = [f.e, 0] | max %}
+                  {% endfor %}
                   {{ {'ok': true,
-                      'target': [ [ t, reserve + 5 ] | max, 100 ] | min | round(0) | int,
+                      'target': tgt,
+                      'empty_at': f.at,
                       'need': ns.r | round(1),
                       'cover': ns.cover,
                       'morning': ns.morning | round(1),
@@ -887,7 +901,8 @@ actions:
                 {% endif %}
                 Tomorrow: use {{ plan.load }} kWh, solar {{ plan.pv }} kWh,
                 solar takes over ~{{ plan.cover }} (morning gap {{ plan.morning }} kWh),
-                battery needed {{ plan.need }} kWh.
+                battery needed {{ plan.need }} kWh,
+                {% if plan.empty_at %}expected to reach the reserve ~{{ plan.empty_at }}{% else %}expected to last until off-peak{% endif %}.
 
                 Profile: {{ window.dow_name }}-weighted, from {{ window.days }} days
                 {%- if window.mode_only %} in {{ 'vacation' if vacation_on else 'home' }} mode{% endif %}
