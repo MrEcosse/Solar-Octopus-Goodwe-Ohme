@@ -6,12 +6,17 @@ Sends the same AA55 commands SolarGo uses (captured 7 Dec 2026):
   032d  discharge window start h, start m, end h, end m, discharge power limit %
   0359  work mode (03 = Eco)
   031d  apply
-The discharge window and its power limit are read first and written back unchanged.
+Whichever window isn't being changed is read first and written back unchanged.
+Note: the discharge window's power % is also the inverter's discharge power limit
+(SolarGo shows it as "Discharge Power Limit"), so clear-discharge keeps it.
 
 Usage:
   goodwe_slot.py --host 192.168.147.55 status
   goodwe_slot.py --host 192.168.147.55 set 23:30 05:30 70
   goodwe_slot.py --host 192.168.147.55 clear          (charge window 00:00-00:00)
+  goodwe_slot.py --host 192.168.147.55 discharge 16:00 19:00 50
+                                     (forced discharge window + power %, e.g. to export)
+  goodwe_slot.py --host 192.168.147.55 clear-discharge (discharge window 00:00-00:00)
   add --dry-run to print the frames without sending them.
 Prints one line of JSON (usable as a shell_command response in Home Assistant).
 No third-party packages needed.
@@ -94,25 +99,40 @@ def main() -> int:
     st.add_argument("end")
     st.add_argument("power", type=int)
     sub.add_parser("clear")
+    dc = sub.add_parser("discharge")
+    dc.add_argument("start")
+    dc.add_argument("end")
+    dc.add_argument("power", type=int)
+    sub.add_parser("clear-discharge")
     a = ap.parse_args()
 
     try:
         before = read_windows(a.host) if not a.dry_run else {
+            "charge_start": "23:30", "charge_end": "05:30", "charge_power": 70,
             "discharge_start": "00:00", "discharge_end": "00:00", "discharge_power": 70}
         if a.cmd == "status":
             print(json.dumps({"ok": True, **before}))
             return 0
-        if a.cmd == "set":
-            if not 0 <= a.power <= 100:
-                raise ValueError("power must be 0-100")
-            charge = hm_of(a.start) + hm_of(a.end) + bytes([a.power])
-        else:  # clear: keep the power value, zero the times
-            charge = bytes(4) + bytes([before.get("charge_power", 0) & 0xFF])
+        if a.cmd in ("set", "discharge") and not 0 <= a.power <= 100:
+            raise ValueError("power must be 0-100")
+        charge = (hm_of(before.get("charge_start", "00:00")) + hm_of(before.get("charge_end", "00:00"))
+                  + bytes([before.get("charge_power", 0) & 0xFF]))
         discharge = (hm_of(before["discharge_start"]) + hm_of(before["discharge_end"])
                      + bytes([before["discharge_power"] & 0xFF]))
+        if a.cmd == "set":
+            charge = hm_of(a.start) + hm_of(a.end) + bytes([a.power])
+        elif a.cmd == "clear":  # keep the power value, zero the times
+            charge = bytes(4) + charge[4:]
+        elif a.cmd == "discharge":
+            discharge = hm_of(a.start) + hm_of(a.end) + bytes([a.power])
+        else:  # clear-discharge: keep the power (it is also the discharge power limit)
+            discharge = bytes(4) + discharge[4:]
         steps = [(0x2C, charge), (0x2D, discharge), (0x59, b"\x03"), (0x1D, b"")]
-        if not a.dry_run and charge == (hm_of(before["charge_start"]) + hm_of(before["charge_end"])
-                                        + bytes([before["charge_power"] & 0xFF])):
+        if not a.dry_run and (charge, discharge) == (
+                hm_of(before["charge_start"]) + hm_of(before["charge_end"])
+                + bytes([before["charge_power"] & 0xFF]),
+                hm_of(before["discharge_start"]) + hm_of(before["discharge_end"])
+                + bytes([before["discharge_power"] & 0xFF])):
             # already set: skip the writes (each save restarts the inverter's control for ~1 min)
             print(json.dumps({"ok": True, "unchanged": True, "after": before}))
             return 0

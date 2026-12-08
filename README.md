@@ -70,6 +70,8 @@ On these inverters "eco_charge" (even in the experimental GoodWe integration) wr
 3. Test in Developer tools > Actions: `shell_command.goodwe_slot` with `action: status` (read only), then e.g. `action: set 23:30 05:30 70` — SolarGo should show the same.
 4. In the blueprint, keep **Control charging** on and set **Charge window action** to `shell_command.goodwe_slot`.
 
+The script also has `discharge 16:00 19:00 50` (forced discharge window, e.g. to export at a high price) and `clear-discharge`. These send the same commands with the discharge window instead; not yet tested on the inverter, and the blueprint doesn't use them. The discharge power % is also the inverter's general discharge power limit, so `clear-discharge` keeps it.
+
 The blueprint then writes a window from now to the end of off-peak at the power needed to reach the target (gentle charging; 20% ≈ 1 kW on a 5 kW inverter), clears it (00:00–00:00) when the target is reached, and clears any leftover window when off-peak ends. The inverter stays in Eco. Each save makes the inverter pause its control for about a minute, so the script skips writes that change nothing.
 
 ### Control charging off (fixed Eco slot)
