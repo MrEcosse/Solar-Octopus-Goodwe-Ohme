@@ -12,11 +12,13 @@ Note: the discharge window's power % is also the inverter's discharge power limi
 
 Usage:
   goodwe_slot.py --host 192.168.147.55 status
-  goodwe_slot.py --host 192.168.147.55 set 23:30 05:30 70
-  goodwe_slot.py --host 192.168.147.55 clear          (charge window 00:00-00:00)
+  goodwe_slot.py --host 192.168.147.55 charge 23:30 05:30 70
+  goodwe_slot.py --host 192.168.147.55 charge-clear      (charge window 00:00-00:00)
   goodwe_slot.py --host 192.168.147.55 discharge 16:00 19:00 50
                                      (forced discharge window + power %, e.g. to export)
-  goodwe_slot.py --host 192.168.147.55 clear-discharge (discharge window 00:00-00:00)
+  goodwe_slot.py --host 192.168.147.55 discharge-clear   (discharge window 00:00-00:00)
+  (older names still work: set = charge, clear = charge-clear,
+   clear-discharge = discharge-clear)
   add --dry-run to print the frames without sending them.
 Prints one line of JSON (usable as a shell_command response in Home Assistant).
 No third-party packages needed.
@@ -94,17 +96,16 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
-    st = sub.add_parser("set")
-    st.add_argument("start")
-    st.add_argument("end")
-    st.add_argument("power", type=int)
-    sub.add_parser("clear")
-    dc = sub.add_parser("discharge")
-    dc.add_argument("start")
-    dc.add_argument("end")
-    dc.add_argument("power", type=int)
-    sub.add_parser("clear-discharge")
+    for name, alias in (("charge", "set"), ("discharge", None)):
+        sp = sub.add_parser(name, aliases=[alias] if alias else [])
+        sp.add_argument("start")
+        sp.add_argument("end")
+        sp.add_argument("power", type=int)
+    sub.add_parser("charge-clear", aliases=["clear"])
+    sub.add_parser("discharge-clear", aliases=["clear-discharge"])
     a = ap.parse_args()
+    a.cmd = {"set": "charge", "clear": "charge-clear",
+             "clear-discharge": "discharge-clear"}.get(a.cmd, a.cmd)
 
     try:
         before = read_windows(a.host) if not a.dry_run else {
@@ -113,19 +114,19 @@ def main() -> int:
         if a.cmd == "status":
             print(json.dumps({"ok": True, **before}))
             return 0
-        if a.cmd in ("set", "discharge") and not 0 <= a.power <= 100:
+        if a.cmd in ("charge", "discharge") and not 0 <= a.power <= 100:
             raise ValueError("power must be 0-100")
         charge = (hm_of(before.get("charge_start", "00:00")) + hm_of(before.get("charge_end", "00:00"))
                   + bytes([before.get("charge_power", 0) & 0xFF]))
         discharge = (hm_of(before["discharge_start"]) + hm_of(before["discharge_end"])
                      + bytes([before["discharge_power"] & 0xFF]))
-        if a.cmd == "set":
+        if a.cmd == "charge":
             charge = hm_of(a.start) + hm_of(a.end) + bytes([a.power])
-        elif a.cmd == "clear":  # keep the power value, zero the times
+        elif a.cmd == "charge-clear":  # keep the power value, zero the times
             charge = bytes(4) + charge[4:]
         elif a.cmd == "discharge":
             discharge = hm_of(a.start) + hm_of(a.end) + bytes([a.power])
-        else:  # clear-discharge: keep the power (it is also the discharge power limit)
+        else:  # discharge-clear: keep the power (it is also the discharge power limit)
             discharge = bytes(4) + discharge[4:]
         steps = [(0x2C, charge), (0x2D, discharge), (0x59, b"\x03"), (0x1D, b"")]
         if not a.dry_run and (charge, discharge) == (

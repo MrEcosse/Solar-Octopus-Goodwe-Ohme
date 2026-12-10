@@ -55,8 +55,6 @@ blueprint:
 
     **Helpers to create first (Settings > Helpers):**
 
-    * Number — normal depth of discharge (%), 0–100, step 1 (filled in automatically)
-
     * Number — overnight target SOC (%), 0–100, step 1
   domain: automation
   source_url: https://github.com/MrEcosse/Solar-Octopus-Goodwe-Ohme/blob/main/blueprints/automation/MrEcosse/solar_battery_smart_charge.yaml
@@ -93,16 +91,20 @@ blueprint:
             device:
               filter:
                 integration: goodwe
-        normal_dod_helper:
-          name: Normal depth of discharge (helper)
+        normal_dod:
+          name: Normal depth of discharge
           description: >
-            Number helper, filled in automatically. Remembers your normal DoD while the
-            blueprint temporarily changes it. Change your DoD during the day (not
-            overnight) and it will be picked up.
+            How far the battery may discharge in normal use; the reserve kept back is
+            100 minus this (80 → 20% reserve). The blueprint sets the inverter back to
+            this after holding the battery overnight or for the car. Capped at the
+            inverter's maximum.
+          default: 80
           selector:
-            entity:
-              filter:
-                domain: input_number
+            number:
+              min: 10
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
         battery_capacity_kwh:
           name: Battery capacity (kWh, nominal)
           description: >
@@ -398,10 +400,6 @@ triggers:
       {{ t_mode != '' and states(t_mode) in ['eco', 'eco_charge'] and is_state(t_off_peak, 'on')
          and states(t_soc) | float(0) >= states(t_target) | float(101) }}
     id: target_reached
-  # Hourly check that picks up changes you make to the depth of discharge
-  - trigger: time_pattern
-    minutes: 45
-    id: tick
   - trigger: state
     entity_id: !input off_peak
     from: "off"
@@ -454,7 +452,7 @@ variables:
     {{ ns.r }}
   operation_mode: "{{ inv.mode }}"
   dod_on_grid: "{{ inv.dod }}"
-  normal_dod_helper: !input normal_dod_helper
+  normal_dod_setting: !input normal_dod
   battery_soc: "{{ inv.soc }}"
   battery_soh: "{{ inv.soh }}"
   battery_voltage: "{{ inv.volt }}"
@@ -498,10 +496,8 @@ variables:
   car_charging: "{{ is_state(car_status, car_charging_state) }}"
   in_cheap_window: "{{ is_state(off_peak, 'on') }}"
   normal_dod: >
-    {% set saved = states(normal_dod_helper) | float(0) %}
-    {% set now_dod = states(dod_on_grid) | float(0) %}
     {% set mx = state_attr(dod_on_grid, 'max') | float(100) %}
-    {{ ([saved if saved > 0 else (now_dod if now_dod > 0 else 80), mx] | min) | int }}
+    {{ ([normal_dod_setting | float(80), mx] | min) | int }}
   reserve: "{{ 100 - normal_dod }}"
   cap: >
     {% set h = states(battery_soh) | float(0) if battery_soh != '' else 0 %}
@@ -526,23 +522,6 @@ actions:
                 'battery state of charge' if inv.soc == '' else ''] | select | join(', ') }}.
             Check you picked the battery inverter, and that these entities are enabled.
       - stop: Inverter entities not found
-  # Remember your normal DoD: only changes outside off-peak, with the car not charging
-  - if:
-      - condition: template
-        value_template: >
-          {% set d = states(dod_on_grid) | float(0) %}
-          {% set since_change = (now() - states[off_peak].last_changed).total_seconds()
-               if states[off_peak] is not none else 99999 %}
-          {{ (trigger.id in ['tick', 'car_on'] or states(normal_dod_helper) | float(0) <= 0)
-             and not in_cheap_window and not car_charging and since_change > 1800
-             and d > 0 and d != states(normal_dod_helper) | float(-1) }}
-    then:
-      - action: input_number.set_value
-        target:
-          entity_id: "{{ normal_dod_helper }}"
-        data:
-          value: "{{ states(dod_on_grid) | int }}"
-
   - choose:
       # ===== Off-peak starts (or HA restarted during it): plan and charge =====
       - conditions:
@@ -861,7 +840,7 @@ actions:
             then:
               - action: "{{ window_action | trim }}"
                 data:
-                  action: "set {{ slot.start }} {{ slot.end }} {{ slot.power }}"
+                  action: "charge {{ slot.start }} {{ slot.end }} {{ slot.power }}"
                 response_variable: slot_result
                 continue_on_error: true
               - if:
@@ -947,7 +926,7 @@ actions:
               # clear the charge window (00:00-00:00); the inverter stays in Eco
               - action: "{{ window_action | trim }}"
                 data:
-                  action: clear
+                  action: charge-clear
                 continue_on_error: true
             else:
               - action: select.select_option
@@ -986,7 +965,7 @@ actions:
             then:
               - action: "{{ window_action | trim }}"
                 data:
-                  action: clear
+                  action: charge-clear
                 continue_on_error: true
           - action: number.set_value
             target:
