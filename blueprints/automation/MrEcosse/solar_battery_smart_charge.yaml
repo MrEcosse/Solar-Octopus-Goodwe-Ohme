@@ -287,6 +287,65 @@ blueprint:
           default: charging
           selector:
             text: {}
+        slot_charging:
+          name: Charge the battery in daytime car slots
+          description: >
+            On Intelligent Octopus Go, when Octopus schedules the car to charge outside
+            23:30–05:30 the whole house gets the off-peak rate for that slot. With this on
+            (and a Charge window action set), the battery charges from the grid while the
+            car is smart charging outside off-peak, stopping at the level below. Max
+            Charge / boost is excluded (it is billed at peak).
+          default: false
+          selector:
+            boolean: {}
+        car_charge_mode:
+          name: Charger mode (optional)
+          description: >
+            The Ohme "Charge mode" select. If set, slot charging only runs while it is in
+            smart charge (so Max Charge, billed at peak, is excluded). Recommended.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: select
+        car_smart_mode:
+          name: Mode value meaning "smart charge"
+          default: smart_charge
+          selector:
+            text: {}
+        dispatching_sensor:
+          name: Octopus intelligent dispatching sensor (optional)
+          description: >
+            binary_sensor.octopus_energy_…_intelligent_dispatching. If set, slot charging
+            also needs it on, and its end time is used for the window. Its Ohme support
+            is partial, so leave empty if it doesn't turn on during your car slots.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: binary_sensor
+        slot_target_soc:
+          name: Charge the battery in car slots up to
+          default: 100
+          selector:
+            number:
+              min: 20
+              max: 100
+              step: 5
+              unit_of_measurement: "%"
+        slot_power:
+          name: Battery charge power in car slots
+          description: >
+            % of the inverter rating (50% ≈ 2.5 kW on a 5 kW inverter). The car, the
+            battery and the house all draw from the grid at once, so keep within your
+            supply fuse.
+          default: 50
+          selector:
+            number:
+              min: 10
+              max: 100
+              step: 5
+              unit_of_measurement: "%"
 
     extras_section:
       name: Vacation and display
@@ -363,6 +422,10 @@ trigger_variables:
   t_rate: !input charge_rate_kw
   t_buffer: !input finish_buffer_h
   t_eff: !input charge_efficiency
+  t_slot_on: !input slot_charging
+  t_slot_target: !input slot_target_soc
+  t_car: !input car_status
+  t_car_state: !input car_charging_state
 
 triggers:
   # Start charging late enough to finish just before off-peak ends
@@ -423,6 +486,20 @@ triggers:
   - trigger: homeassistant
     event: start
     id: restart
+  # Daytime car slots: re-check every 15 minutes while the car charges outside
+  # off-peak (extends a rolling window). Only fires then, so traces aren't flooded.
+  - trigger: template
+    value_template: >
+      {{ t_slot_on and is_state(t_car, t_car_state) and not is_state(t_off_peak, 'on')
+         and now().minute % 15 == 0 }}
+    id: slot_tick
+  # Daytime car slot: battery reached the slot level
+  - trigger: template
+    value_template: >
+      {% set soc = (device_entities(t_inverter) | select('match', 'sensor\\..*battery_state_of_charge') | list + [''])[0] %}
+      {{ t_slot_on and is_state(t_car, t_car_state) and not is_state(t_off_peak, 'on')
+         and states(soc) | float(0) >= t_slot_target | float(100) }}
+    id: slot_full
 
 variables:
   off_peak: !input off_peak
@@ -495,6 +572,30 @@ variables:
   vacation_on: "{{ vacation_flag != '' and is_state(vacation_flag, 'on') }}"
   car_charging: "{{ is_state(car_status, car_charging_state) }}"
   in_cheap_window: "{{ is_state(off_peak, 'on') }}"
+  slot_charging: !input slot_charging
+  car_charge_mode: !input car_charge_mode
+  car_smart_mode: !input car_smart_mode
+  dispatching_sensor: !input dispatching_sensor
+  slot_target_soc: !input slot_target_soc
+  slot_power: !input slot_power
+  use_slots: "{{ slot_charging and use_window }}"
+  # Car smart charging outside off-peak = Octopus-scheduled slot, whole house at off-peak rate
+  in_car_slot: >
+    {{ car_charging and not in_cheap_window
+       and (car_charge_mode == '' or is_state(car_charge_mode, car_smart_mode))
+       and (dispatching_sensor == '' or is_state(dispatching_sensor, 'on')) }}
+  # Window end: the dispatch end if known, otherwise a rolling half hour ahead
+  # (renewed every 15 min). Starts at 00:00 so rewrites only happen when the end moves.
+  slot_end: >
+    {% set e = state_attr(dispatching_sensor, 'current_end') if dispatching_sensor != '' else none %}
+    {% set e = as_datetime(e) if e is string else e %}
+    {% if e and as_local(e).date() == now().date() and e > now() %}
+      {{ as_local(e).strftime('%H:%M') }}
+    {% else %}
+      {% set t = now() + timedelta(minutes=45) %}
+      {% set t = t.replace(minute=(t.minute // 30) * 30) %}
+      {{ t.strftime('%H:%M') if t.date() == now().date() else '23:29' }}
+    {% endif %}
   normal_dod: >
     {% set mx = state_attr(dod_on_grid, 'max') | float(100) %}
     {{ ([normal_dod_setting | float(80), mx] | min) | int }}
@@ -1003,3 +1104,46 @@ actions:
               entity_id: "{{ dod_on_grid }}"
             data:
               value: "{{ normal_dod }}"
+
+  # ===== Daytime car slots: charge the battery at the off-peak rate =====
+  - if:
+      - condition: template
+        value_template: "{{ use_slots and not dry_run and not in_cheap_window }}"
+    then:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ in_car_slot and trigger.id in ['car_on', 'slot_tick', 'restart']
+                     and states(battery_soc) | float(100) < slot_target_soc | float(100) }}
+            sequence:
+              - action: "{{ window_action | trim }}"
+                data:
+                  action: "charge 00:00 {{ slot_end }} {{ slot_power | int }}"
+                response_variable: slot_result
+                continue_on_error: true
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ slot_result is not defined
+                         or '"ok": true' not in (slot_result.stdout | default('')) }}
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: battery_smart_charge_window
+                      title: Battery smart charge — car slot window not set
+                      message: >
+                        Couldn't write the charge window with {{ window_action }}:
+                        {{ slot_result.stdout | default('no response') if slot_result is defined else 'no response' }}
+          # Slot over, battery at the slot level, or a leftover window outside a slot:
+          # clear it (the script does nothing if it is already clear)
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ trigger.id == 'slot_full'
+                     or (trigger.id in ['car_off', 'slot_tick', 'restart'] and not in_car_slot) }}
+            sequence:
+              - action: "{{ window_action | trim }}"
+                data:
+                  action: charge-clear
+                continue_on_error: true
