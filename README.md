@@ -74,6 +74,14 @@ The script also has `discharge 16:00 19:00 50` (forced discharge window, e.g. to
 
 The blueprint then writes a window from now to the end of off-peak at the power needed to reach the target (gentle charging; 20% ≈ 1 kW on a 5 kW inverter), clears it (00:00–00:00) when the target is reached, and clears any leftover window when off-peak ends. The inverter stays in Eco. Each save makes the inverter pause its control for about a minute, so the script skips writes that change nothing.
 
+### Charging the battery in daytime car slots (Intelligent Octopus Go)
+
+When Octopus schedules the car to smart charge outside 23:30–05:30, the whole house gets the off-peak rate for that slot (within the car's 6-hour allowance; Max Charge/boost is billed at peak). Turn on **Charge the battery in daytime car slots** (needs the Charge window action) and the battery charges from the grid during those slots:
+
+- Runs while the charger status is "charging" outside off-peak and, if set, the Ohme **Charge mode** is smart charge (recommended, excludes Max Charge) and the Octopus **intelligent dispatching** sensor is on (optional; its Ohme support is partial).
+- Window: 00:00 to the dispatch end time if known, otherwise a rolling half hour ahead, renewed every 15 minutes during the slot. Power and stop level are settings (default 50% ≈ 2.5 kW, up to 100%) — the car, battery and house all draw at once, so keep within your supply fuse.
+- Cleared when the car stops, the battery reaches the slot level, or HA restarts outside a slot. The battery is held (depth of discharge 0) for the whole slot as before.
+
 ### Control charging off (fixed Eco slot)
 
 If you can't control charging from Home Assistant (for example the slot is wiped whenever the mode changes), turn **Control charging** off and keep the inverter in Eco with a fixed charge slot. The blueprint then never changes the operation mode, still stops the car draining the battery during the day, and the nightly notification (marked PLAN ONLY) shows the target it would have set, which helps you choose the slot's charge level for the season.
