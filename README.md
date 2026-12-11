@@ -59,7 +59,7 @@ Some GoodWe inverters (e.g. GW5000S-BP) only offer **general, off_grid, backup, 
 
 ### GoodWe ES/BP inverters (e.g. GW5000S-BP): charge window script
 
-On these inverters "eco_charge" (even in the experimental GoodWe integration) writes settings the inverter ignores. The SolarGo app instead writes a **charge window** (start, end, charge power %) with older commands. [`scripts/goodwe_slot.py`](scripts/goodwe_slot.py) sends exactly the same commands locally (UDP port 8899, no extra packages), and keeps the discharge window and its power limit unchanged.
+On these inverters "eco_charge" (even in the experimental GoodWe integration) writes settings the inverter ignores. A fix has been proposed in the goodwe library ([marcelblijleven/goodwe#173](https://github.com/marcelblijleven/goodwe/pull/173), see also [mletenay/home-assistant-goodwe-inverter#481](https://github.com/mletenay/home-assistant-goodwe-inverter/issues/481)); until it reaches the integration, use the script below. The SolarGo app instead writes a **charge window** (start, end, charge power %) with older commands. [`scripts/goodwe_slot.py`](scripts/goodwe_slot.py) sends exactly the same commands locally (UDP port 8899, no extra packages), and keeps the discharge window and its power limit unchanged.
 
 1. Copy `goodwe_slot.py` to `/config/scripts/` (File editor or Studio Code Server).
 2. Add to `configuration.yaml` (your inverter's IP) and restart:
