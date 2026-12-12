@@ -109,7 +109,7 @@ blueprint:
           name: Battery capacity (kWh, nominal)
           description: >
             Not reported by the GoodWe integration, so enter it once
-            (4 × US2000C + 1 × US3000C = 13.15 kWh).
+            (e.g. Pylontech US2000 / US2000C = 2.4 kWh each, US3000C = 3.55 kWh; 5 × US2000 = 12 kWh).
           default: 10
           selector:
             number:

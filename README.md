@@ -19,7 +19,7 @@ Or copy the files from `blueprints/automation/MrEcosse/` into the same folder un
 
 ## Requirements
 
-- **GoodWe** (core integration) — battery inverter; tested with a GW5000S-BP (AC-coupled) and Pylontech US2000C/US3000C.
+- **GoodWe** (core integration) — battery inverter; tested with a GW5000S-BP (AC-coupled) and Pylontech US2000/US2000C (5 modules, 12 kWh).
 - **Octopus Energy** (HACS, BottlecapDave) — the *Off peak* binary sensor sets the charging window.
 - **Forecast.Solar** (core) — hourly forecast via `forecast_solar.get_forecast`.
 - **Ohme** (core) — charger status, to stop the battery charging the car.
