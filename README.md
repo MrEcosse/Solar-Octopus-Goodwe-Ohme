@@ -82,6 +82,16 @@ When Octopus schedules the car to smart charge outside 23:30–05:30, the whole 
 - Window: 00:00 to the dispatch end time if known, otherwise a rolling half hour ahead, renewed every 15 minutes during the slot. Power and stop level are settings (default 50% ≈ 2.5 kW, up to 100%) — the car, battery and house all draw at once, so keep within your supply fuse.
 - Cleared when the car stops, the battery reaches the slot level, or HA restarts outside a slot. The battery is held (depth of discharge 0) for the whole slot as before.
 
+### Octopus Power Up (free electricity sessions)
+
+[`octopus_power_up.yaml`](blueprints/automation/MrEcosse/octopus_power_up.yaml) — for Octoplus "Power Up" sessions:
+
+- **Phone notification** when a new session or bookable event (weekend happy hour, paid with tokens) appears — book those in the Octopus app.
+- **During a session:** charges the battery via the charge window script, switches on the loads you pick (immersion, granny charger), puts the Ohme on Max charge if a car is plugged in, and pauses automations you pick (e.g. solar diversion).
+- **Afterwards:** loads off, Ohme back to smart charge, battery window cleared, paused automations back on.
+
+Enable the integration's Power Up calendar and events entities (disabled by default). In the smart charge blueprint, set **Leave the battery window alone while this is on** to the Power Up calendar, so its car-slot logic doesn't clear the session's window while the car is on Max charge. Everything runs at once, so keep the battery power within your supply fuse.
+
 ### Control charging off (fixed Eco slot)
 
 If you can't control charging from Home Assistant (for example the slot is wiped whenever the mode changes), turn **Control charging** off and keep the inverter in Eco with a fixed charge slot. The blueprint then never changes the operation mode, still stops the car draining the battery during the day, and the nightly notification (marked PLAN ONLY) shows the target it would have set, which helps you choose the slot's charge level for the season.
