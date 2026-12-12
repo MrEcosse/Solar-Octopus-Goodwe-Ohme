@@ -1,0 +1,330 @@
+blueprint:
+  name: Octopus Power Up (free electricity) — notify, charge and soak up
+  author: MrEcosse
+  description: >
+    For Octopus Octoplus "Power Up" free electricity sessions (Octopus Energy
+    integration by BottleCapDave).
+
+
+    **Notifications:** when a new session or bookable event (e.g. a weekend happy
+    hour, paid for with tokens) appears, your phones get a message with its times —
+    book bookable events in the Octopus app.
+
+
+    **During a session:**
+
+    * charges the battery from the grid (GoodWe ES/BP charge window script, see the
+      README), at the power you choose
+
+    * switches on the loads you pick (immersion, granny charger…)
+
+    * sets the Ohme to Max charge if a car is plugged in
+
+    * pauses automations you pick (e.g. solar diversion, which would switch the
+      loads off again)
+
+    Afterwards the loads are switched off, the Ohme goes back to smart charge, the
+    battery window is cleared and the paused automations resume (so diversion takes
+    over again).
+
+
+    Enable the integration's Power Up calendar and events entities first (both are
+    disabled by default), and be enrolled in Octoplus with free electricity sessions.
+    Everything runs at once, so keep the battery power within your supply fuse.
+  domain: automation
+  source_url: https://github.com/MrEcosse/Solar-Octopus-Goodwe-Ohme/blob/main/blueprints/automation/MrEcosse/octopus_power_up.yaml
+  homeassistant:
+    min_version: "2025.1.0"
+  input:
+    octopus_section:
+      name: Octopus Power Up
+      icon: mdi:lightning-bolt
+      input:
+        power_up_calendar:
+          name: Power Up calendar
+          description: calendar.octopus_energy_…_octoplus_power_up
+          selector:
+            entity:
+              filter:
+                domain: calendar
+        power_up_events:
+          name: Power Up events
+          description: event.octopus_energy_…_octoplus_power_up_events (for the notifications)
+          selector:
+            entity:
+              filter:
+                domain: event
+
+    notify_section:
+      name: Notifications
+      icon: mdi:cellphone-message
+      input:
+        notify_devices:
+          name: Phones
+          description: Home Assistant companion app devices to notify.
+          default: []
+          selector:
+            device:
+              multiple: true
+              filter:
+                integration: mobile_app
+        notify_session:
+          name: Also notify when a session starts and ends
+          default: true
+          selector:
+            boolean: {}
+
+    battery_section:
+      name: Battery
+      icon: mdi:battery-charging
+      input:
+        charge_window_action:
+          name: Charge window action
+          description: >
+            The shell_command running goodwe_slot.py (e.g. shell_command.goodwe_slot).
+            Leave empty to not charge the battery.
+          default: ""
+          selector:
+            text: {}
+        charge_power:
+          name: Battery charge power
+          description: "% of the inverter rating (100% ≈ 5 kW on a 5 kW inverter)."
+          default: 60
+          selector:
+            number:
+              min: 10
+              max: 100
+              step: 5
+              unit_of_measurement: "%"
+
+    loads_section:
+      name: Loads and car
+      icon: mdi:water-boiler
+      input:
+        loads:
+          name: Switch on during the session
+          description: e.g. the immersion and the granny charger.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain:
+                  - switch
+                  - input_boolean
+        car_charge_mode:
+          name: Ohme charge mode (optional)
+          description: >
+            The Ohme "Charge mode" select. Set to Max charge during the session if a car
+            is plugged in, and back to its previous mode afterwards.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: select
+        car_max_mode:
+          name: Mode value meaning "max charge"
+          default: max_charge
+          selector:
+            text: {}
+        car_normal_mode:
+          name: Mode to go back to afterwards
+          default: smart_charge
+          selector:
+            text: {}
+        pause_automations:
+          name: Pause these automations during the session
+          description: >
+            e.g. solar diversion automations that would switch the loads off again.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                domain: automation
+
+mode: queued
+max: 5
+
+triggers:
+  - trigger: calendar
+    event: start
+    entity_id: !input power_up_calendar
+    id: start
+  - trigger: calendar
+    event: end
+    entity_id: !input power_up_calendar
+    id: end
+  - trigger: state
+    entity_id: !input power_up_events
+    not_from:
+      - unavailable
+      - unknown
+    id: events
+  - trigger: homeassistant
+    event: start
+    id: restart
+
+variables:
+  calendar_entity: !input power_up_calendar
+  notify_devices: !input notify_devices
+  notify_session: !input notify_session
+  window_action: !input charge_window_action
+  charge_power: !input charge_power
+  loads: !input loads
+  car_charge_mode: !input car_charge_mode
+  car_max_mode: !input car_max_mode
+  car_normal_mode: !input car_normal_mode
+  pause_automations: !input pause_automations
+  in_session: "{{ is_state(calendar_entity, 'on') }}"
+  session_end: >
+    {% set e = state_attr(calendar_entity, 'end_time') %}
+    {{ as_datetime(e).strftime('%H:%M') if e else '' }}
+  car_plugged: >
+    {{ car_charge_mode != '' and states(car_charge_mode) not in ['unavailable', 'unknown'] }}
+
+actions:
+  - choose:
+      # ===== New session or bookable event announced: notify phones =====
+      - conditions:
+          - condition: trigger
+            id: events
+        sequence:
+          - variables:
+              new_events: >
+                {% set f = trigger.from_state.attributes if trigger.from_state else {} %}
+                {% set t = trigger.to_state.attributes %}
+                {% set old = (f.get('events', []) or []) + (f.get('available_events', []) or []) %}
+                {% set old_codes = old | map(attribute='code') | list %}
+                {% set ns = namespace(l=[]) %}
+                {% for e in (t.get('events', []) or []) + (t.get('available_events', []) or []) %}
+                  {% set s = as_datetime(e.start) if e.start is string else e.start %}
+                  {% if e.code not in old_codes and s and s > now() %}
+                    {% set ns.l = ns.l + [e] %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.l }}
+          - condition: template
+            value_template: "{{ new_events | count > 0 }}"
+          - variables:
+              message: >
+                {% for e in new_events %}
+                {%- set s = as_local(as_datetime(e.start) if e.start is string else e.start) %}
+                {%- set en = as_local(as_datetime(e.end) if e.end is string else e.end) %}
+                {{ s.strftime('%a %d %b %H:%M') }}–{{ en.strftime('%H:%M') }}
+                {%- if e.token_cost is defined %} · bookable, {{ e.token_cost }} token(s)
+                {%- if e.availability is defined %}, {{ e.availability | lower }}{% endif %} — book in the Octopus app{% endif %}
+                {% endfor %}
+          - repeat:
+              for_each: "{{ notify_devices }}"
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  continue_on_error: true
+                  data:
+                    title: Octopus free electricity
+                    message: "{{ message | trim }}"
+
+      # ===== Session starts (or HA restarted during one) =====
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id == 'start' or (trigger.id == 'restart' and in_session) }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ pause_automations | count > 0 }}"
+            then:
+              - action: automation.turn_off
+                target:
+                  entity_id: "{{ pause_automations }}"
+                data:
+                  stop_actions: true
+          - if:
+              - condition: template
+                value_template: "{{ loads | count > 0 }}"
+            then:
+              - action: homeassistant.turn_on
+                target:
+                  entity_id: "{{ loads }}"
+          - if:
+              - condition: template
+                value_template: "{{ car_plugged and states(car_charge_mode) != car_max_mode }}"
+            then:
+              - action: select.select_option
+                target:
+                  entity_id: "{{ car_charge_mode }}"
+                data:
+                  option: "{{ car_max_mode }}"
+                continue_on_error: true
+          - if:
+              - condition: template
+                value_template: "{{ (window_action | trim) != '' and session_end != '' }}"
+            then:
+              - action: "{{ window_action | trim }}"
+                data:
+                  action: "charge 00:00 {{ session_end }} {{ charge_power | int }}"
+                continue_on_error: true
+          - if:
+              - condition: template
+                value_template: "{{ notify_session }}"
+            then:
+              - repeat:
+                  for_each: "{{ notify_devices }}"
+                  sequence:
+                    - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                      continue_on_error: true
+                      data:
+                        title: Free electricity now
+                        message: >
+                          Until {{ session_end }}: battery charging{% if loads | count > 0 %},
+                          {{ loads | map('state_attr', 'friendly_name') | join(', ') }} on{% endif %}
+                          {%- if car_plugged %}, car on max charge{% endif %}.
+
+      # ===== Session ends =====
+      - conditions:
+          - condition: trigger
+            id: end
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ (window_action | trim) != '' }}"
+            then:
+              - action: "{{ window_action | trim }}"
+                data:
+                  action: charge-clear
+                continue_on_error: true
+          - if:
+              - condition: template
+                value_template: "{{ loads | count > 0 }}"
+            then:
+              - action: homeassistant.turn_off
+                target:
+                  entity_id: "{{ loads }}"
+          - if:
+              - condition: template
+                value_template: "{{ car_plugged and is_state(car_charge_mode, car_max_mode) }}"
+            then:
+              - action: select.select_option
+                target:
+                  entity_id: "{{ car_charge_mode }}"
+                data:
+                  option: "{{ car_normal_mode }}"
+                continue_on_error: true
+          - if:
+              - condition: template
+                value_template: "{{ pause_automations | count > 0 }}"
+            then:
+              - action: automation.turn_on
+                target:
+                  entity_id: "{{ pause_automations }}"
+          - if:
+              - condition: template
+                value_template: "{{ notify_session }}"
+            then:
+              - repeat:
+                  for_each: "{{ notify_devices }}"
+                  sequence:
+                    - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                      continue_on_error: true
+                      data:
+                        title: Free electricity ended
+                        message: Everything is back to normal.
