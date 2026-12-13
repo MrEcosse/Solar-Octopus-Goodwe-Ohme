@@ -144,6 +144,39 @@ blueprint:
           default: smart_charge
           selector:
             text: {}
+        car_soc:
+          name: Car battery level (optional)
+          description: e.g. the Polestar battery charge level sensor (%).
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: sensor
+        car_target:
+          name: Car charge target (optional)
+          description: >
+            e.g. the Polestar charge limit / target (%). Used to suggest raising the
+            target before a session when the car is nearly there, and to remind you to
+            put it back afterwards.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain:
+                  - sensor
+                  - number
+        car_headroom:
+          name: Suggest raising the target when within
+          description: >
+            If the car is this close to (or above) its target, the reminder suggests
+            raising the target for the session.
+          default: 15
+          selector:
+            number:
+              min: 0
+              max: 50
+              step: 5
+              unit_of_measurement: "%"
         pause_automations:
           name: Pause these automations during the session
           description: >
@@ -155,8 +188,9 @@ blueprint:
               filter:
                 domain: automation
 
-mode: queued
-max: 5
+# parallel: the reminder run waits for the session to end (to check the car target)
+mode: parallel
+max: 10
 
 trigger_variables:
   t_cal: !input power_up_calendar
@@ -202,6 +236,9 @@ variables:
   session_end: >
     {% set e = state_attr(calendar_entity, 'end_time') %}
     {{ as_datetime(e).strftime('%H:%M') if e else '' }}
+  car_soc: !input car_soc
+  car_target: !input car_target
+  car_headroom: !input car_headroom
   car_plugged: >
     {{ car_charge_mode != '' and states(car_charge_mode) not in ['unavailable', 'unknown'] }}
 
@@ -254,6 +291,17 @@ actions:
           - variables:
               start_at: "{{ as_datetime(state_attr(calendar_entity, 'start_time')).strftime('%H:%M') }}"
               end_at: "{{ as_datetime(state_attr(calendar_entity, 'end_time')).strftime('%H:%M') }}"
+              soc_now: "{{ states(car_soc) | float(-1) if car_soc != '' else -1 }}"
+              target_before: "{{ states(car_target) | float(-1) if car_target != '' else -1 }}"
+              car_line: >
+                {% if car_charge_mode == '' %}Plug in the car if it needs charging.
+                {%- elif not car_plugged %}The car isn't plugged in — plug it in to use the free power.
+                {%- else %}Car plugged in{% if soc_now >= 0 %} at {{ soc_now | int }}%{% endif %}.
+                {%- endif %}
+                {%- if soc_now >= 0 and target_before >= 0 and target_before < 100
+                       and target_before - soc_now <= car_headroom | float(15) %}
+                Target is {{ target_before | int }}% — raise it in the Polestar app to charge more for free.
+                {%- endif %}
           - repeat:
               for_each: "{{ notify_devices }}"
               sequence:
@@ -262,8 +310,30 @@ actions:
                   data:
                     title: Free electricity at {{ start_at }}
                     message: >
-                      {{ start_at }}–{{ end_at }}: plug in the car and get the washing,
+                      {{ start_at }}–{{ end_at }}. {{ car_line | trim }} Get the washing,
                       dishwasher or tumble dryer ready to run.
+          # Wait for the session to end, then remind to put the car target back if raised
+          - condition: template
+            value_template: "{{ target_before >= 0 }}"
+          - wait_template: "{{ is_state(calendar_entity, 'on') }}"
+            timeout: "01:00:00"
+            continue_on_timeout: false
+          - wait_template: "{{ is_state(calendar_entity, 'off') }}"
+            timeout: "08:00:00"
+            continue_on_timeout: false
+          - condition: template
+            value_template: "{{ states(car_target) | float(-1) > target_before }}"
+          - repeat:
+              for_each: "{{ notify_devices }}"
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  continue_on_error: true
+                  data:
+                    title: Car charge target
+                    message: >
+                      The free session is over and the car target is now
+                      {{ states(car_target) | int }}% — set it back to {{ target_before | int }}%
+                      in the Polestar app if you raised it for the session.
 
       # ===== Session starts (or HA restarted during one) =====
       - conditions:
