@@ -193,16 +193,6 @@ blueprint:
                 domain:
                   - input_number
                   - number
-        peak_threshold:
-          name: Peak rate threshold
-          description: Hours you paid more than this per kWh count as peak.
-          default: 15
-          selector:
-            number:
-              min: 1
-              max: 100
-              step: 0.5
-              unit_of_measurement: p/kWh
         battery_price:
           name: Battery price per kWh (nominal)
           description: e.g. a 4.8 kWh US5000-1C at about £860 inc VAT ≈ £180/kWh.
@@ -347,7 +337,11 @@ variables:
   battery_voltage: "{{ inv.volt }}"
   battery_discharge_limit: "{{ inv.dis }}"
   limit_ids: "{{ [battery_voltage, battery_discharge_limit] | reject('eq', '') | list }}"
-  peak_threshold: !input peak_threshold
+  # Octopus import rate sensor, found automatically: hours paid above the midpoint
+  # of its lowest and highest rate count as peak
+  rate_sensor: >
+    {{ (integration_entities('octopus_energy') | select('match', 'sensor\\..*_current_rate$')
+        | reject('search', 'export') | reject('search', 'gas') | list + [''])[0] }}
   battery_price: !input battery_price
   rt_eff: !input round_trip_efficiency
   avoidable_peak: !input avoidable_peak
@@ -426,7 +420,9 @@ actions:
   # ---- Hourly data for the last 30 days: import, cost and battery SOC ----
   - action: recorder.get_statistics
     data:
-      statistic_ids: "{{ grid_import + import_cost + ([battery_soc] if battery_soc != '' else []) + limit_ids }}"
+      statistic_ids: >
+        {{ grid_import + import_cost + ([battery_soc] if battery_soc != '' else []) + limit_ids
+           + ([rate_sensor] if rate_sensor != '' else []) }}
       start_time: "{{ (today_at('00:00') - timedelta(days=30)).isoformat() }}"
       end_time: "{{ today_start }}"
       period: hour
@@ -464,6 +460,10 @@ actions:
         {% set dl = hourly.statistics.get(battery_discharge_limit, []) | map(attribute='max') | select('number') | list %}
         {% set v = (vs | sum / vs | count) if vs | count > 0 else 0 %}
         {% set dis_kw = [inv_kw, v * (dl | max) / 1000] | min if v > 0 and dl | count > 0 and dl | max > 0 else inv_kw %}
+        {# Peak threshold: midway between the lowest and highest Octopus rate seen
+           (e.g. 7p and 36p → 21.5p); 15p if the rate sensor has no history #}
+        {% set rates = hourly.statistics.get(rate_sensor, []) | map(attribute='mean') | select('number') | list %}
+        {% set peak_threshold = ((rates | min + rates | max) / 2 * 100) if rates | count > 0 and rates | max > rates | min else 15 %}
         {% set a = namespace(by_day={}, pk_kwh=0, pk_cost=0, ch_kwh=0, ch_cost=0, empty_kwh=0) %}
         {% for k, kwh in ns.imp.items() %}
           {% set c = ns.cost.get(k, 0) %}
