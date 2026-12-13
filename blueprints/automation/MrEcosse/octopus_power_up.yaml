@@ -68,6 +68,11 @@ blueprint:
               multiple: true
               filter:
                 integration: mobile_app
+        notify_ha:
+          name: Also show in Home Assistant notifications (the bell)
+          default: true
+          selector:
+            boolean: {}
         reminder_minutes:
           name: Reminder before a session
           description: >
@@ -224,6 +229,7 @@ triggers:
 variables:
   calendar_entity: !input power_up_calendar
   notify_devices: !input notify_devices
+  notify_ha: !input notify_ha
   notify_session: !input notify_session
   window_action: !input charge_window_action
   charge_power: !input charge_power
@@ -282,6 +288,15 @@ actions:
                   data:
                     title: Octopus free electricity
                     message: "{{ message | trim }}"
+          - if:
+              - condition: template
+                value_template: "{{ notify_ha }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: octopus_power_up_1
+                  title: Octopus free electricity
+                  message: "{{ message | trim }}"
 
       # ===== Reminder shortly before a session =====
       - conditions:
@@ -312,6 +327,17 @@ actions:
                     message: >
                       {{ start_at }}–{{ end_at }}. {{ car_line | trim }} Get the washing,
                       dishwasher or tumble dryer ready to run.
+          - if:
+              - condition: template
+                value_template: "{{ notify_ha }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: octopus_power_up_2
+                  title: Free electricity at {{ start_at }}
+                  message: >
+                    {{ start_at }}–{{ end_at }}. {{ car_line | trim }} Get the washing,
+                    dishwasher or tumble dryer ready to run.
           # Wait for the session to end, then remind to put the car target back if raised
           - condition: template
             value_template: "{{ target_before >= 0 }}"
@@ -334,6 +360,18 @@ actions:
                       The free session is over and the car target is now
                       {{ states(car_target) | int }}% — set it back to {{ target_before | int }}%
                       in the Polestar app if you raised it for the session.
+          - if:
+              - condition: template
+                value_template: "{{ notify_ha }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: octopus_power_up_3
+                  title: Car charge target
+                  message: >
+                    The free session is over and the car target is now
+                    {{ states(car_target) | int }}% — set it back to {{ target_before | int }}%
+                    in the Polestar app if you raised it for the session.
 
       # ===== Session starts (or HA restarted during one) =====
       - conditions:
@@ -389,6 +427,18 @@ actions:
                           Until {{ session_end }}: battery charging{% if loads | count > 0 %},
                           {{ loads | map('state_attr', 'friendly_name') | join(', ') }} on{% endif %}
                           {%- if car_plugged %}, car on max charge{% endif %}.
+              - if:
+                  - condition: template
+                    value_template: "{{ notify_ha }}"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: octopus_power_up_4
+                      title: Free electricity now
+                      message: >
+                        Until {{ session_end }}: battery charging{% if loads | count > 0 %},
+                        {{ loads | map('state_attr', 'friendly_name') | join(', ') }} on{% endif %}
+                        {%- if car_plugged %}, car on max charge{% endif %}.
 
       # ===== Session ends =====
       - conditions:
@@ -439,3 +489,12 @@ actions:
                       data:
                         title: Free electricity ended
                         message: Everything is back to normal.
+              - if:
+                  - condition: template
+                    value_template: "{{ notify_ha }}"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: octopus_power_up_5
+                      title: Free electricity ended
+                      message: Everything is back to normal.
