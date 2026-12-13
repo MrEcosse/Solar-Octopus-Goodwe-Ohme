@@ -68,6 +68,18 @@ blueprint:
               multiple: true
               filter:
                 integration: mobile_app
+        reminder_minutes:
+          name: Reminder before a session
+          description: >
+            Phone reminder this many minutes before a session starts (plug in the car,
+            get appliances ready). 0 = no reminder.
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 120
+              step: 5
+              unit_of_measurement: min
         notify_session:
           name: Also notify when a session starts and ends
           default: true
@@ -146,6 +158,10 @@ blueprint:
 mode: queued
 max: 5
 
+trigger_variables:
+  t_cal: !input power_up_calendar
+  t_reminder: !input reminder_minutes
+
 triggers:
   - trigger: calendar
     event: start
@@ -164,6 +180,12 @@ triggers:
   - trigger: homeassistant
     event: start
     id: restart
+  - trigger: template
+    value_template: >
+      {% set s = state_attr(t_cal, 'start_time') %}
+      {{ t_reminder | int(0) > 0 and s is not none and is_state(t_cal, 'off')
+         and 0 < as_timestamp(s, 0) - as_timestamp(now()) <= t_reminder | int(0) * 60 }}
+    id: reminder
 
 variables:
   calendar_entity: !input power_up_calendar
@@ -223,6 +245,25 @@ actions:
                   data:
                     title: Octopus free electricity
                     message: "{{ message | trim }}"
+
+      # ===== Reminder shortly before a session =====
+      - conditions:
+          - condition: trigger
+            id: reminder
+        sequence:
+          - variables:
+              start_at: "{{ as_datetime(state_attr(calendar_entity, 'start_time')).strftime('%H:%M') }}"
+              end_at: "{{ as_datetime(state_attr(calendar_entity, 'end_time')).strftime('%H:%M') }}"
+          - repeat:
+              for_each: "{{ notify_devices }}"
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  continue_on_error: true
+                  data:
+                    title: Free electricity at {{ start_at }}
+                    message: >
+                      {{ start_at }}–{{ end_at }}: plug in the car and get the washing,
+                      dishwasher or tumble dryer ready to run.
 
       # ===== Session starts (or HA restarted during one) =====
       - conditions:
