@@ -324,6 +324,15 @@ blueprint:
             entity:
               filter:
                 domain: binary_sensor
+        slot_pause_entity:
+          name: Leave the battery window alone while this is on (optional)
+          description: >
+            e.g. the Octopus Power Up calendar, if the Octopus Power Up blueprint charges
+            the battery during free electricity sessions (the car is then on max charge,
+            which would otherwise clear its window).
+          default: ""
+          selector:
+            entity: {}
         slot_target_soc:
           name: Charge the battery in car slots up to
           default: 100
@@ -578,7 +587,10 @@ variables:
   dispatching_sensor: !input dispatching_sensor
   slot_target_soc: !input slot_target_soc
   slot_power: !input slot_power
-  use_slots: "{{ slot_charging and use_window }}"
+  slot_pause_entity: !input slot_pause_entity
+  use_slots: >
+    {{ slot_charging and use_window
+       and not (slot_pause_entity != '' and is_state(slot_pause_entity, 'on')) }}
   # Car smart charging outside off-peak = Octopus-scheduled slot, whole house at off-peak rate
   in_car_slot: >
     {{ car_charging and not in_cheap_window
