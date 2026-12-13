@@ -98,7 +98,7 @@ When Octopus schedules the car to smart charge outside 23:30–05:30, the whole 
 - **Phone notification** when a new session or bookable event (weekend happy hour, paid with tokens) appears — book those in the Octopus app.
 - **During a session:** charges the battery via the charge window script, switches on the loads you pick (immersion, granny charger), puts the Ohme on Max charge if a car is plugged in, and pauses automations you pick (e.g. solar diversion).
 - **Reminder** (default 10 minutes before): says whether the car is plugged in and, with the car's battery level and charge target sensors (e.g. Polestar), suggests raising the target if the car is nearly there — and after the session reminds you to set it back if it was raised.
-- **Afterwards:** loads off, Ohme back to smart charge, battery window cleared, paused automations back on.
+- **Afterwards:** loads off, Ohme back to smart charge, battery window cleared, paused automations back on. With the grid import sensor and your peak rate set, the end notification says how much you imported during the session and what it would have cost at peak.
 
 Enable the integration's Power Up calendar and events entities (disabled by default). In the smart charge blueprint, set **Leave the battery window alone while this is on** to the Power Up calendar, so its car-slot logic doesn't clear the session's window while the car is on Max charge. Everything runs at once, so keep the battery power within your supply fuse.
 

@@ -34,7 +34,7 @@ blueprint:
   domain: automation
   source_url: https://github.com/MrEcosse/Solar-Octopus-Goodwe-Ohme/blob/main/blueprints/automation/MrEcosse/octopus_power_up.yaml
   homeassistant:
-    min_version: "2025.1.0"
+    min_version: "2025.4.0"  # variables set in an if-block update the outer value
   input:
     octopus_section:
       name: Octopus Power Up
@@ -113,6 +113,33 @@ blueprint:
               max: 100
               step: 5
               unit_of_measurement: "%"
+
+    report_section:
+      name: End-of-session report
+      icon: mdi:cash
+      input:
+        grid_import:
+          name: Grid import energy (optional)
+          description: >
+            Your grid import kWh sensor (as in the Energy dashboard). The end-of-session
+            notification then says how much you imported and what it would have cost.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                device_class: energy
+        peak_rate:
+          name: Peak rate
+          description: Your normal (peak) unit rate, to value the free energy.
+          default: 0.36
+          selector:
+            number:
+              min: 0
+              max: 2
+              step: 0.0001
+              unit_of_measurement: £/kWh
+              mode: box
 
     loads_section:
       name: Loads and car
@@ -230,6 +257,8 @@ variables:
   calendar_entity: !input power_up_calendar
   notify_devices: !input notify_devices
   notify_ha: !input notify_ha
+  grid_import: !input grid_import
+  peak_rate: !input peak_rate
   notify_session: !input notify_session
   window_action: !input charge_window_action
   charge_power: !input charge_power
@@ -477,6 +506,40 @@ actions:
               - action: automation.turn_on
                 target:
                   entity_id: "{{ pause_automations }}"
+          # How much was imported during the session (5-minute statistics; wait for the
+          # last block to be compiled)
+          - variables:
+              ev_start: "{{ trigger.calendar_event.start if trigger.calendar_event is defined else '' }}"
+              ev_end: "{{ trigger.calendar_event.end if trigger.calendar_event is defined else '' }}"
+              # set here so the value found below is visible afterwards (HA 2025.4+)
+              session_kwh: -1
+          - if:
+              - condition: template
+                value_template: "{{ notify_session and grid_import != '' and ev_start != '' }}"
+            then:
+              - delay: "00:06:00"
+              - action: recorder.get_statistics
+                continue_on_error: true
+                data:
+                  statistic_ids: ["{{ grid_import }}"]
+                  start_time: "{{ ev_start }}"
+                  end_time: "{{ ev_end }}"
+                  period: 5minute
+                  types: [change]
+                  units:
+                    energy: kWh
+                response_variable: session_stats
+              - variables:
+                  session_kwh: >
+                    {{ (session_stats.statistics.get(grid_import, []) | map(attribute='change')
+                        | select('number') | sum) | round(1)
+                       if session_stats is defined and session_stats.statistics is defined else -1 }}
+          - variables:
+              end_message: >
+                {% set k = session_kwh | float(-1) %}
+                {% if k >= 0 %}Imported {{ k }} kWh free — would have cost
+                £{{ '%.2f' | format(k * peak_rate | float(0)) }} at
+                {{ (peak_rate | float(0) * 100) | round(1) }}p/kWh. {% endif %}Everything is back to normal.
           - if:
               - condition: template
                 value_template: "{{ notify_session }}"
@@ -488,7 +551,7 @@ actions:
                       continue_on_error: true
                       data:
                         title: Free electricity ended
-                        message: Everything is back to normal.
+                        message: "{{ end_message | trim }}"
               - if:
                   - condition: template
                     value_template: "{{ notify_ha }}"
@@ -497,4 +560,4 @@ actions:
                     data:
                       notification_id: octopus_power_up_5
                       title: Free electricity ended
-                      message: Everything is back to normal.
+                      message: "{{ end_message | trim }}"
