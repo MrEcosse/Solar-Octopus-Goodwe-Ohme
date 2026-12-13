@@ -185,14 +185,14 @@ blueprint:
         normal_dod:
           name: Normal depth of discharge
           description: >
-            The "normal depth of discharge" helper from the smart charge blueprint
-            (or the inverter's DoD). Reserve = 100 − this.
+            The same value as in the smart charge blueprint. Reserve = 100 − this.
+          default: 80
           selector:
-            entity:
-              filter:
-                domain:
-                  - input_number
-                  - number
+            number:
+              min: 10
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
         battery_price:
           name: Battery price per kWh (nominal)
           description: e.g. a 4.8 kWh US5000-1C at about £860 inc VAT ≈ £180/kWh.
@@ -437,7 +437,9 @@ actions:
 
   - variables:
       storage: >
-        {% set reserve = 100 - (states(normal_dod) | float(80)) %}
+        {# older setups picked a helper entity here #}
+        {% set d = normal_dod | float(0) if normal_dod is number else states(normal_dod) | float(80) %}
+        {% set reserve = 100 - (d if d > 0 else 80) %}
         {% set ns = namespace(imp={}, cost={}, soc={}) %}
         {% for sid in grid_import %}{% for r in hourly.statistics.get(sid, []) %}
           {% set k = r.start | string %}
