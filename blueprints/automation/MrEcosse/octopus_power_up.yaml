@@ -129,17 +129,17 @@ blueprint:
               filter:
                 domain: sensor
                 device_class: energy
-        peak_rate:
-          name: Peak rate
-          description: Your normal (peak) unit rate, to value the free energy.
-          default: 0.36
+        rate_sensor:
+          name: Import rate sensor (optional)
+          description: >
+            Leave empty to use the Octopus Energy integration's current (import) rate
+            sensor automatically. Its average during the session values the free energy.
+          default: ""
           selector:
-            number:
-              min: 0
-              max: 2
-              step: 0.0001
-              unit_of_measurement: £/kWh
-              mode: box
+            entity:
+              filter:
+                domain: sensor
+                integration: octopus_energy
 
     loads_section:
       name: Loads and car
@@ -258,7 +258,12 @@ variables:
   notify_devices: !input notify_devices
   notify_ha: !input notify_ha
   grid_import: !input grid_import
-  peak_rate: !input peak_rate
+  rate_override: !input rate_sensor
+  # Octopus import rate sensor: the one picked, or found automatically
+  rate_sensor: >
+    {{ rate_override if rate_override != '' else
+       (integration_entities('octopus_energy') | select('match', 'sensor\\..*_current_rate$')
+        | reject('search', 'export') | reject('search', 'gas') | list + [''])[0] }}
   notify_session: !input notify_session
   window_action: !input charge_window_action
   charge_power: !input charge_power
@@ -513,6 +518,7 @@ actions:
               ev_end: "{{ trigger.calendar_event.end if trigger.calendar_event is defined else '' }}"
               # set here so the value found below is visible afterwards (HA 2025.4+)
               session_kwh: -1
+              session_rate: 0
           - if:
               - condition: template
                 value_template: "{{ notify_session and grid_import != '' and ev_start != '' }}"
@@ -521,11 +527,11 @@ actions:
               - action: recorder.get_statistics
                 continue_on_error: true
                 data:
-                  statistic_ids: ["{{ grid_import }}"]
+                  statistic_ids: "{{ [grid_import] + ([rate_sensor] if rate_sensor != '' else []) }}"
                   start_time: "{{ ev_start }}"
                   end_time: "{{ ev_end }}"
                   period: 5minute
-                  types: [change]
+                  types: [change, mean]
                   units:
                     energy: kWh
                 response_variable: session_stats
@@ -534,12 +540,18 @@ actions:
                     {{ (session_stats.statistics.get(grid_import, []) | map(attribute='change')
                         | select('number') | sum) | round(1)
                        if session_stats is defined and session_stats.statistics is defined else -1 }}
+                  session_rate: >
+                    {% set m = (session_stats.statistics.get(rate_sensor, []) | map(attribute='mean')
+                                | select('number') | list)
+                       if session_stats is defined and session_stats.statistics is defined else [] %}
+                    {{ (m | sum / m | count) if m | count > 0 else states(rate_sensor) | float(0) }}
           - variables:
               end_message: >
                 {% set k = session_kwh | float(-1) %}
-                {% if k >= 0 %}Imported {{ k }} kWh free — would have cost
-                £{{ '%.2f' | format(k * peak_rate | float(0)) }} at
-                {{ (peak_rate | float(0) * 100) | round(1) }}p/kWh. {% endif %}Everything is back to normal.
+                {% set r = session_rate | float(0) %}
+                {% if k >= 0 %}Imported {{ k }} kWh free
+                {%- if r > 0 %} — would have cost £{{ '%.2f' | format(k * r) }} at
+                {{ (r * 100) | round(1) }}p/kWh{% endif %}. {% endif %}Everything is back to normal.
           - if:
               - condition: template
                 value_template: "{{ notify_session }}"
