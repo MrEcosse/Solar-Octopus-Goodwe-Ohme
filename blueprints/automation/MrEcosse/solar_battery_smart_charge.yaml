@@ -356,6 +356,46 @@ blueprint:
               step: 5
               unit_of_measurement: "%"
 
+    power_down_section:
+      name: Octopus Power Down (saving sessions)
+      icon: mdi:transmission-tower-off
+      collapsed: true
+      input:
+        power_down_calendar:
+          name: Power Down calendar (optional)
+          description: >
+            calendar.octopus_energy_…_octoplus_power_down (on during sessions you have
+            joined). When a joined session is coming up, the battery is kept at the level
+            below until it starts — charged overnight, held during the day and topped up
+            from the grid shortly before if needed — then runs the house during the
+            session.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: calendar
+        power_down_keep:
+          name: Battery level at the start of a session
+          default: 60
+          selector:
+            number:
+              min: 30
+              max: 100
+              step: 5
+              unit_of_measurement: "%"
+        power_down_lead:
+          name: Top up from the grid this long before a session
+          description: >
+            If the battery is below the level above at this point, it is charged from
+            the grid (peak rate) so it is ready when the session starts.
+          default: 2
+          selector:
+            number:
+              min: 0.5
+              max: 6
+              step: 0.5
+              unit_of_measurement: h
+
     extras_section:
       name: Vacation and display
       icon: mdi:palm-tree
@@ -435,6 +475,8 @@ trigger_variables:
   t_slot_target: !input slot_target_soc
   t_car: !input car_status
   t_car_state: !input car_charging_state
+  t_pd_cal: !input power_down_calendar
+  t_pd_lead: !input power_down_lead
 
 triggers:
   # Start charging late enough to finish just before off-peak ends
@@ -509,6 +551,24 @@ triggers:
       {{ t_slot_on and is_state(t_car, t_car_state) and not is_state(t_off_peak, 'on')
          and states(soc) | float(0) >= t_slot_target | float(100) }}
     id: slot_full
+  # Power Down: a joined session starts within 18 hours (hold the battery for it)
+  - trigger: template
+    value_template: >
+      {% set s = state_attr(t_pd_cal, 'start_time') if t_pd_cal != '' else none %}
+      {{ s is not none and is_state(t_pd_cal, 'off')
+         and 0 < as_timestamp(s, 0) - as_timestamp(now()) <= 18 * 3600 }}
+    id: pd_pending
+  # Power Down: top-up time before the session
+  - trigger: template
+    value_template: >
+      {% set s = state_attr(t_pd_cal, 'start_time') if t_pd_cal != '' else none %}
+      {{ s is not none and is_state(t_pd_cal, 'off')
+         and 0 < as_timestamp(s, 0) - as_timestamp(now()) <= t_pd_lead | float(2) * 3600 }}
+    id: pd_prep
+  # Power Down: session starts
+  - trigger: template
+    value_template: "{{ t_pd_cal != '' and is_state(t_pd_cal, 'on') }}"
+    id: pd_start
 
 variables:
   off_peak: !input off_peak
@@ -612,6 +672,16 @@ variables:
     {% set mx = state_attr(dod_on_grid, 'max') | float(100) %}
     {{ ([normal_dod_setting | float(80), mx] | min) | int }}
   reserve: "{{ 100 - normal_dod }}"
+  pd_calendar: !input power_down_calendar
+  pd_keep: !input power_down_keep
+  # Start of the next joined Power Down session (timestamp), if one is coming up
+  pd_next: >
+    {% set s = state_attr(pd_calendar, 'start_time') if pd_calendar != '' else none %}
+    {{ as_timestamp(s, 0) if s and is_state(pd_calendar, 'off') else 0 }}
+  pd_pending: "{{ pd_next > as_timestamp(now()) and pd_next - as_timestamp(now()) <= 18 * 3600 }}"
+  # Depth of discharge for the day: hold the battery at the session level until it starts
+  day_dod: >
+    {{ [normal_dod, 100 - pd_keep | int] | min if pd_pending else normal_dod }}
   cap: >
     {% set h = states(battery_soh) | float(0) if battery_soh != '' else 0 %}
     {{ (cap_nominal * (h / 100 if 50 <= h <= 100 else 1)) | round(2) }}
@@ -896,7 +966,9 @@ actions:
                       'pv': ns.pv | round(1),
                       'vac_adj': vac_adj} }}
                 {% endif %}
-              target_soc: "{{ plan.target }}"
+              target_soc: >
+                {% set before_next = pd_next > 0 and pd_next < as_timestamp(window.m1) %}
+                {{ [plan.target, pd_keep | int] | max if before_next else plan.target }}
 
           - action: input_number.set_value
             target:
@@ -1084,7 +1156,7 @@ actions:
             target:
               entity_id: "{{ dod_on_grid }}"
             data:
-              value: "{{ 0 if car_charging else normal_dod }}"
+              value: "{{ 0 if car_charging else day_dod }}"
 
   - choose:
       # ===== Car starts charging: block battery discharge =====
@@ -1109,13 +1181,13 @@ actions:
               {{ trigger.id in ['car_off', 'restart'] and not car_charging
                  and not in_cheap_window }}
           - condition: template
-            value_template: "{{ states(dod_on_grid) | int(-1) != normal_dod and not dry_run }}"
+            value_template: "{{ states(dod_on_grid) | int(-1) != day_dod and not dry_run }}"
         sequence:
           - action: number.set_value
             target:
               entity_id: "{{ dod_on_grid }}"
             data:
-              value: "{{ normal_dod }}"
+              value: "{{ day_dod }}"
 
   # ===== Daytime car slots: charge the battery at the off-peak rate =====
   - if:
@@ -1159,3 +1231,67 @@ actions:
                 data:
                   action: charge-clear
                 continue_on_error: true
+
+  # ===== Octopus Power Down: have the battery ready, then run the house from it =====
+  - if:
+      - condition: template
+        value_template: >
+          {{ pd_calendar != '' and not dry_run and control_charging
+             and trigger.id in ['pd_pending', 'pd_prep', 'pd_start'] }}
+    then:
+      - choose:
+          # Session coming up: hold the battery at the session level (not overnight,
+          # not while the car charges — those set their own floor)
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ trigger.id in ['pd_pending', 'pd_prep'] and not in_cheap_window
+                     and not car_charging and states(dod_on_grid) | int(-1) != day_dod }}
+            sequence:
+              - action: number.set_value
+                target:
+                  entity_id: "{{ dod_on_grid }}"
+                data:
+                  value: "{{ day_dod }}"
+      - if:
+          - condition: template
+            value_template: >
+              {{ trigger.id == 'pd_prep' and use_window and not in_cheap_window
+                 and states(battery_soc) | float(100) < pd_keep | float(60) }}
+        then:
+          # Top up from the grid, just enough to reach the session level by its start
+          - variables:
+              pd_slot: >
+                {% set hours = [ (pd_next - as_timestamp(now())) / 3600 - 0.25, 0.25 ] | max %}
+                {% set kwh = (pd_keep | float(60) - states(battery_soc) | float(0)) / 100 * cap / charge_eff %}
+                {% set pct = [ [ (kwh / hours / inverter_kw * 110) | round(0, 'ceil') | int, 10 ] | max, 100 ] | min %}
+                {{ {'end': pd_next | timestamp_custom('%H:%M'), 'power': pct, 'kwh': kwh | round(1)} }}
+          - action: "{{ window_action | trim }}"
+            data:
+              action: "charge 00:00 {{ pd_slot.end }} {{ pd_slot.power }}"
+            continue_on_error: true
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_smart_charge_power_down
+              title: Battery ready for Power Down
+              message: >
+                Topping up {{ pd_slot.kwh }} kWh from the grid at {{ pd_slot.power }}% to
+                reach {{ pd_keep }}% by the session at {{ pd_slot.end }}.
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'pd_start' }}"
+        then:
+          # Session started: stop any top-up and let the battery run the house
+          - if:
+              - condition: template
+                value_template: "{{ use_window }}"
+            then:
+              - action: "{{ window_action | trim }}"
+                data:
+                  action: charge-clear
+                continue_on_error: true
+          - action: number.set_value
+            target:
+              entity_id: "{{ dod_on_grid }}"
+            data:
+              value: "{{ normal_dod }}"

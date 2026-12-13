@@ -2,12 +2,21 @@
 
 Balances overnight charging automatically based on learnt daily consumption and predicted solar generation. Prevents Ohme charging during peak power hours from depleting battery.
 
-Two Home Assistant blueprints for a GoodWe battery inverter on an Octopus off-peak tariff (e.g. Intelligent Octopus Go) with an Ohme EV charger and Forecast.Solar:
+Three Home Assistant blueprints for a GoodWe battery inverter on an Octopus off-peak tariff (e.g. Intelligent Octopus Go) with an Ohme EV charger and Forecast.Solar:
 
 | Blueprint | What it does |
 |---|---|
 | **Solar battery smart charge** | Each evening works out how much to charge the battery in the cheap-rate window, times the charge, holds the battery overnight, and stops it discharging into the car. |
 | **Solar, battery and tariff savings report** | Daily report of what solar, battery and the cheap rate save you against a flat standard rate, plus an analysis of whether more battery storage would pay back. |
+| **Octopus Power Up** | Phone notifications and reminders for Octoplus free electricity sessions; during a session charges the battery, runs chosen loads and puts the car on max charge. |
+
+## Import
+
+| Blueprint | |
+|---|---|
+| Solar battery smart charge | [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_battery_smart_charge.yaml) |
+| Solar, battery and tariff savings report | [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_savings_report.yaml) |
+| Octopus Power Up (free electricity) | [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Foctopus_power_up.yaml) |
 
 ## Install
 
@@ -91,6 +100,15 @@ When Octopus schedules the car to smart charge outside 23:30–05:30, the whole 
 - **Afterwards:** loads off, Ohme back to smart charge, battery window cleared, paused automations back on.
 
 Enable the integration's Power Up calendar and events entities (disabled by default). In the smart charge blueprint, set **Leave the battery window alone while this is on** to the Power Up calendar, so its car-slot logic doesn't clear the session's window while the car is on Max charge. Everything runs at once, so keep the battery power within your supply fuse.
+
+### Octopus Power Down (saving sessions)
+
+In the smart charge blueprint's **Octopus Power Down** section, pick the Power Down calendar (`calendar.octopus_energy_…_octoplus_power_down`, on during sessions you've joined). When a joined session is within 18 hours:
+
+- the overnight target is at least the **session level** (default 60%) if the session comes before the next off-peak;
+- during the day the battery is held at that level (depth of discharge floor);
+- at the **top-up time** (default 2 h before), if it is still below, it is charged from the grid just enough to reach it by the start;
+- when the session starts, any top-up stops and the normal depth of discharge returns, so the house runs from the battery.
 
 ### Control charging off (fixed Eco slot)
 
