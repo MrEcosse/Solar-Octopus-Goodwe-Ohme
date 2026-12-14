@@ -477,6 +477,7 @@ trigger_variables:
   t_car_state: !input car_charging_state
   t_pd_cal: !input power_down_calendar
   t_pd_lead: !input power_down_lead
+  t_pd_keep: !input power_down_keep
 
 triggers:
   # Start charging late enough to finish just before off-peak ends
@@ -565,6 +566,15 @@ triggers:
       {{ s is not none and is_state(t_pd_cal, 'off')
          and 0 < as_timestamp(s, 0) - as_timestamp(now()) <= t_pd_lead | float(2) * 3600 }}
     id: pd_prep
+  # Power Down: top-up reached the session level before the start
+  - trigger: template
+    value_template: >
+      {% set s = state_attr(t_pd_cal, 'start_time') if t_pd_cal != '' else none %}
+      {% set soc = (device_entities(t_inverter) | select('match', 'sensor\\..*battery_state_of_charge') | list + [''])[0] %}
+      {{ s is not none and is_state(t_pd_cal, 'off') and not is_state(t_off_peak, 'on')
+         and 0 < as_timestamp(s, 0) - as_timestamp(now()) <= t_pd_lead | float(2) * 3600
+         and states(soc) | float(0) >= t_pd_keep | float(60) }}
+    id: pd_full
   # Power Down: session starts
   - trigger: template
     value_template: "{{ t_pd_cal != '' and is_state(t_pd_cal, 'on') }}"
@@ -1237,7 +1247,7 @@ actions:
       - condition: template
         value_template: >
           {{ pd_calendar != '' and not dry_run and control_charging
-             and trigger.id in ['pd_pending', 'pd_prep', 'pd_start'] }}
+             and trigger.id in ['pd_pending', 'pd_prep', 'pd_full', 'pd_start'] }}
     then:
       - choose:
           # Session coming up: hold the battery at the session level (not overnight,
@@ -1277,6 +1287,15 @@ actions:
               message: >
                 Topping up {{ pd_slot.kwh }} kWh from the grid at {{ pd_slot.power }}% to
                 reach {{ pd_keep }}% by the session at {{ pd_slot.end }}.
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'pd_full' and use_window }}"
+        then:
+          # Session level reached: stop the top-up; the floor holds it until the start
+          - action: "{{ window_action | trim }}"
+            data:
+              action: charge-clear
+            continue_on_error: true
       - if:
           - condition: template
             value_template: "{{ trigger.id == 'pd_start' }}"
