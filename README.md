@@ -4,28 +4,14 @@ Balances overnight charging automatically based on learnt daily consumption and 
 
 Home Assistant blueprints for a GoodWe battery inverter on an Octopus off-peak tariff (e.g. Intelligent Octopus Go) with an Ohme EV charger and Forecast.Solar:
 
-| Blueprint | What it does |
-|---|---|
-| **Solar battery smart charge** | Each evening works out how much to charge the battery in the cheap-rate window, times the charge, holds the battery overnight, and stops it discharging into the car. |
-| **Solar, battery and tariff savings report** | Daily report of what solar, battery and the cheap rate save you against a flat standard rate, plus an analysis of whether more battery storage would pay back. |
-| **Octopus Power Up** | Phone notifications and reminders for Octoplus free electricity sessions; during a session charges the battery, runs chosen loads and puts the car on max charge. |
+| Blueprint | What it does | |
+|---|---|---|
+| **Solar battery smart charge** | Each evening works out how much to charge the battery in the cheap-rate window and charges it gently to that level; holds the battery overnight and while the car charges; charges it in daytime car slots and gets it ready for Power Down sessions. | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_battery_smart_charge.yaml) |
+| **Solar, battery and tariff savings report** | Daily report of what solar, battery and the cheap rate save you against a flat standard rate, plus whether more battery storage would pay back. | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_savings_report.yaml) |
+| **Octopus Power Up** | Phone notifications and reminders for Octoplus free electricity sessions; during a session charges the battery, runs chosen loads and puts the car on max charge, then reports what you imported free. | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Foctopus_power_up.yaml) |
+| **Ohme — car battery level and charge target** | Tells the Ohme the car's battery level at plug-in and flags when the car's and the Ohme's charge targets differ. | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fohme_car_soc_sync.yaml) |
 
-## Import
-
-| Blueprint | |
-|---|---|
-| Solar battery smart charge | [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_battery_smart_charge.yaml) |
-| Solar, battery and tariff savings report | [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_savings_report.yaml) |
-| Octopus Power Up (free electricity) | [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Foctopus_power_up.yaml) |
-| Ohme — car battery level sync | [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fohme_car_soc_sync.yaml) |
-
-## Install
-
-[![Import smart charge blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_battery_smart_charge.yaml) Solar battery smart charge
-
-[![Import savings report blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FMrEcosse%2FSolar-Octopus-Goodwe-Ohme%2Fblob%2Fmain%2Fblueprints%2Fautomation%2FMrEcosse%2Fsolar_savings_report.yaml) Savings report
-
-Or copy the files from `blueprints/automation/MrEcosse/` into the same folder under your Home Assistant `config` directory and reload automations.
+The buttons open the import dialog in your Home Assistant. Or copy the files from `blueprints/automation/MrEcosse/` into the same folder under your Home Assistant `config` directory and reload automations.
 
 ## Requirements
 
@@ -48,8 +34,8 @@ Every evening when off-peak starts:
 Then overnight:
 
 - The battery is **held** (no discharge) using the depth-of-discharge floor, so the house runs on cheap grid power.
-- **Eco charge** starts late enough to finish just before off-peak ends, based on the battery's charge limit (the current GoodWe integration always charges at full power, so starting late is the gentle option) and stops at the target.
-- When off-peak ends the inverter returns to **General** (self-use) with your normal depth of discharge.
+- **Charging:** with the charge window script (GoodWe ES/BP, see below) the battery charges from now to the end of off-peak at just the power needed to reach the target, and the window is cleared when it gets there. Without it, the inverter is switched to Eco charge late enough to finish before off-peak ends.
+- When off-peak ends the battery returns to your normal depth of discharge.
 
 The nightly notification also looks back at the day just ending: last night's target and the level reached by the end of off-peak, expected v actual house use, forecast v actual solar, and when (if) the battery reached its reserve and how much was then bought at peak.
 
@@ -114,7 +100,7 @@ In the smart charge blueprint's **Octopus Power Down** section, pick the Power D
 
 ### Ohme — tell the charger the car's battery level
 
-The Ohme can't read the car's battery level, so Intelligent Octopus may plan far more charging than needed. [`ohme_car_soc_sync.yaml`](blueprints/automation/MrEcosse/ohme_car_soc_sync.yaml) copies the car's level (e.g. Polestar battery charge level) into the Ohme's state of charge input when the car is plugged in — only if the car itself reports being connected (e.g. Polestar charger connection status), so another car isn't given the wrong level. Optionally keeps it updated while plugged in. Press Run on the automation to sync now.
+The Ohme can't read the car's battery level, so Intelligent Octopus may plan far more charging than needed. [`ohme_car_soc_sync.yaml`](blueprints/automation/MrEcosse/ohme_car_soc_sync.yaml) copies the car's level (e.g. Polestar battery charge level) into the Ohme's state of charge input when the car is plugged in — only if the car itself reports being connected (e.g. Polestar charger connection status), so another car isn't given the wrong level. Optionally keeps it updated while plugged in. Press Run on the automation to sync now. **Charge target check (optional):** while plugged in, if the car's charge target is higher than the Ohme's, your phones get a notification with a button that raises the Ohme to match; if it's lower, a note to raise it in the car's app if you want more range (the car stops at its own limit; its API can't change it).
 
 ### Control charging off (fixed Eco slot)
 
