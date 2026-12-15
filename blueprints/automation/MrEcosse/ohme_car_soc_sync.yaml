@@ -176,7 +176,15 @@ variables:
 
 actions:
   - condition: template
-    value_template: "{{ plugged_in and car_connected }}"
+    value_template: "{{ plugged_in }}"
+  # The car's cloud status can lag the Ohme by a few minutes after plugging in:
+  # wait for the car to report connected before trusting it's this car
+  - wait_template: >
+      {% if car_connection == '' %}true
+      {% elif car_connection.startswith('binary_sensor.') %}{{ is_state(car_connection, 'on') }}
+      {% else %}{{ states(car_connection) | lower == connected_value | lower }}{% endif %}
+    timeout: "00:10:00"
+    continue_on_timeout: false
   # The Ohme's inputs only appear once a car is plugged in; give them a moment
   - wait_template: "{{ states(ohme_soc_input) not in ['unavailable', 'unknown'] }}"
     timeout: "00:03:00"
