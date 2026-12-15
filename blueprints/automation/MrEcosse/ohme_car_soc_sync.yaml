@@ -1,0 +1,156 @@
+blueprint:
+  name: Ohme — tell the charger the car's battery level
+  author: MrEcosse
+  description: >
+    The Ohme can't read the car's battery level, so it plans the charge from the
+    level it was last given (or a guess). This copies the car's own battery level
+    (e.g. from the Polestar integration) into the Ohme's "state of charge" input when
+    the car is plugged in, so Intelligent Octopus plans the right amount of charging.
+
+
+    Runs when the Ohme goes from unplugged to plugged in or charging (and when the
+    Ohme's input becomes available), and checks the car itself reports being
+    connected, so another car on the charger isn't given the wrong level. You can
+    also press Run on the automation to sync now.
+  domain: automation
+  source_url: https://github.com/MrEcosse/Solar-Octopus-Goodwe-Ohme/blob/main/blueprints/automation/MrEcosse/ohme_car_soc_sync.yaml
+  homeassistant:
+    min_version: "2025.1.0"
+  input:
+    ohme_section:
+      name: Ohme charger
+      icon: mdi:ev-station
+      input:
+        ohme_status:
+          name: Ohme status
+          description: e.g. sensor.ohme_home_go_status
+          selector:
+            entity:
+              filter:
+                domain: sensor
+                integration: ohme
+        ohme_soc_input:
+          name: Ohme state of charge input
+          description: >
+            The Ohme's number for the car's current battery level
+            (unavailable until a car is plugged in).
+          selector:
+            entity:
+              filter:
+                domain: number
+                integration: ohme
+    car_section:
+      name: Car
+      icon: mdi:car-electric
+      input:
+        car_soc:
+          name: Car battery level
+          description: e.g. the Polestar battery charge level sensor (%).
+          selector:
+            entity:
+              filter:
+                domain: sensor
+        car_connection:
+          name: Car charger connection (optional)
+          description: >
+            e.g. the Polestar charger connection status. If set, the level is only
+            copied while it reports connected — so it's this car on the charger.
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain:
+                  - sensor
+                  - binary_sensor
+        connected_value:
+          name: Value meaning "connected"
+          description: Compared ignoring capitals; for a binary sensor leave as is (on counts).
+          default: connected
+          selector:
+            text: {}
+        keep_updating:
+          name: Keep updating while plugged in
+          description: >
+            Also copy the level whenever the car reports a new one while it's plugged
+            in (by at least 2%). Off: only at plug-in.
+          default: false
+          selector:
+            boolean: {}
+        notify_ha:
+          name: Show a notification in Home Assistant (the bell)
+          default: false
+          selector:
+            boolean: {}
+
+mode: queued
+max: 5
+
+triggers:
+  - trigger: state
+    entity_id: !input ohme_status
+    from: unplugged
+    id: plugged
+  - trigger: state
+    entity_id: !input ohme_soc_input
+    from:
+      - unavailable
+      - unknown
+    id: input_ready
+  - trigger: state
+    entity_id: !input car_soc
+    id: car_soc_changed
+  - trigger: homeassistant
+    event: start
+    id: restart
+
+variables:
+  ohme_status: !input ohme_status
+  ohme_soc_input: !input ohme_soc_input
+  car_soc: !input car_soc
+  car_connection: !input car_connection
+  connected_value: !input connected_value
+  keep_updating: !input keep_updating
+  notify_ha: !input notify_ha
+  trigger_id: "{{ trigger.id if trigger is defined and trigger.id is defined else 'manual' }}"
+  plugged_in: "{{ states(ohme_status) not in ['unplugged', 'unavailable', 'unknown'] }}"
+  car_connected: >
+    {% if car_connection == '' %}true
+    {% elif car_connection.startswith('binary_sensor.') %}{{ is_state(car_connection, 'on') }}
+    {% else %}{{ states(car_connection) | lower == connected_value | lower }}{% endif %}
+
+conditions:
+  - condition: template
+    value_template: >
+      {{ trigger_id in ['plugged', 'input_ready', 'restart', 'manual']
+         or (trigger_id == 'car_soc_changed' and keep_updating) }}
+  - condition: template
+    value_template: "{{ plugged_in and car_connected }}"
+
+actions:
+  # The Ohme's input only appears once a car is plugged in; give it a moment
+  - wait_template: "{{ states(ohme_soc_input) not in ['unavailable', 'unknown'] }}"
+    timeout: "00:03:00"
+    continue_on_timeout: false
+  - variables:
+      level: "{{ states(car_soc) | float(-1) }}"
+      current: "{{ states(ohme_soc_input) | float(-1) }}"
+  - condition: template
+    value_template: >
+      {{ 0 <= level <= 100
+         and (current < 0 or (level - current) | abs >= (2 if trigger_id == 'car_soc_changed' else 1)) }}
+  - action: number.set_value
+    target:
+      entity_id: "{{ ohme_soc_input }}"
+    data:
+      value: "{{ level | round(0) | int }}"
+  - if:
+      - condition: template
+        value_template: "{{ notify_ha }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: ohme_car_soc_sync
+          title: Ohme battery level updated
+          message: >
+            Told the Ohme the car is at {{ level | round(0) | int }}%
+            (it had {{ (current | round(0) | int ~ '%') if current >= 0 else 'no value' }}).
