@@ -1,5 +1,5 @@
 blueprint:
-  name: Ohme — tell the charger the car's battery level
+  name: Ohme — car battery level and charge target
   author: MrEcosse
   description: >
     The Ohme can't read the car's battery level, so it plans the charge from the
@@ -12,6 +12,12 @@ blueprint:
     Ohme's input becomes available), and checks the car itself reports being
     connected, so another car on the charger isn't given the wrong level. You can
     also press Run on the automation to sync now.
+
+
+    **Charge target check (optional):** the car's own charge limit can't be changed
+    through its API, but the Ohme's can. If the two differ while the car is plugged
+    in (the Ohme stops early, or plans more than the car will take), your phones get
+    a notification with a button to set the Ohme to the car's target.
   domain: automation
   source_url: https://github.com/MrEcosse/Solar-Octopus-Goodwe-Ohme/blob/main/blueprints/automation/MrEcosse/ohme_car_soc_sync.yaml
   homeassistant:
@@ -81,9 +87,46 @@ blueprint:
           default: false
           selector:
             boolean: {}
+    target_section:
+      name: Charge target check (optional)
+      icon: mdi:target
+      input:
+        ohme_target:
+          name: Ohme target percentage
+          description: e.g. number.ohme_home_go_target_percentage
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain: number
+                integration: ohme
+        car_target:
+          name: Car charge target
+          description: e.g. the Polestar charging target level sensor (%).
+          default: ""
+          selector:
+            entity:
+              filter:
+                domain:
+                  - sensor
+                  - number
+        notify_devices:
+          name: Phones
+          description: Companion app devices to ask (with a button to fix it).
+          default: []
+          selector:
+            device:
+              multiple: true
+              filter:
+                integration: mobile_app
 
-mode: queued
-max: 5
+# parallel: a target-mismatch run waits for the button press
+mode: parallel
+max: 10
+
+trigger_variables:
+  t_ohme_target: !input ohme_target
+  t_car_target: !input car_target
 
 triggers:
   - trigger: state
@@ -102,6 +145,14 @@ triggers:
   - trigger: homeassistant
     event: start
     id: restart
+  # Charge targets become different (only when both are set)
+  - trigger: template
+    value_template: >
+      {{ t_ohme_target != '' and t_car_target != ''
+         and states(t_car_target) | float(-1) >= 0 and states(t_ohme_target) | float(-1) >= 0
+         and (states(t_car_target) | float(0) - states(t_ohme_target) | float(0)) | abs >= 1 }}
+    for: "00:01:00"
+    id: target_changed
 
 variables:
   ohme_status: !input ohme_status
@@ -111,6 +162,9 @@ variables:
   connected_value: !input connected_value
   keep_updating: !input keep_updating
   notify_ha: !input notify_ha
+  ohme_target: !input ohme_target
+  car_target: !input car_target
+  notify_devices: !input notify_devices
   trigger_id: "{{ trigger.id if trigger is defined and trigger.id is defined else 'manual' }}"
   plugged_in: "{{ states(ohme_status) not in ['unplugged', 'unavailable', 'unknown'] }}"
   car_connected: >
@@ -118,39 +172,89 @@ variables:
     {% elif car_connection.startswith('binary_sensor.') %}{{ is_state(car_connection, 'on') }}
     {% else %}{{ states(car_connection) | lower == connected_value | lower }}{% endif %}
 
-conditions:
-  - condition: template
-    value_template: >
-      {{ trigger_id in ['plugged', 'input_ready', 'restart', 'manual']
-         or (trigger_id == 'car_soc_changed' and keep_updating) }}
+actions:
   - condition: template
     value_template: "{{ plugged_in and car_connected }}"
-
-actions:
-  # The Ohme's input only appears once a car is plugged in; give it a moment
+  # The Ohme's inputs only appear once a car is plugged in; give them a moment
   - wait_template: "{{ states(ohme_soc_input) not in ['unavailable', 'unknown'] }}"
     timeout: "00:03:00"
     continue_on_timeout: false
+
+  # ===== Battery level sync =====
   - variables:
       level: "{{ states(car_soc) | float(-1) }}"
       current: "{{ states(ohme_soc_input) | float(-1) }}"
-  - condition: template
-    value_template: >
-      {{ 0 <= level <= 100
-         and (current < 0 or (level - current) | abs >= (2 if trigger_id == 'car_soc_changed' else 1)) }}
-  - action: number.set_value
-    target:
-      entity_id: "{{ ohme_soc_input }}"
-    data:
-      value: "{{ level | round(0) | int }}"
   - if:
       - condition: template
-        value_template: "{{ notify_ha }}"
+        value_template: >
+          {{ (trigger_id in ['plugged', 'input_ready', 'restart', 'manual']
+              or (trigger_id == 'car_soc_changed' and keep_updating))
+             and 0 <= level <= 100
+             and (current < 0 or (level - current) | abs >= (2 if trigger_id == 'car_soc_changed' else 1)) }}
     then:
-      - action: persistent_notification.create
+      - action: number.set_value
+        target:
+          entity_id: "{{ ohme_soc_input }}"
         data:
-          notification_id: ohme_car_soc_sync
-          title: Ohme battery level updated
-          message: >
-            Told the Ohme the car is at {{ level | round(0) | int }}%
-            (it had {{ (current | round(0) | int ~ '%') if current >= 0 else 'no value' }}).
+          value: "{{ level | round(0) | int }}"
+      - if:
+          - condition: template
+            value_template: "{{ notify_ha }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: ohme_car_soc_sync
+              title: Ohme battery level updated
+              message: >
+                Told the Ohme the car is at {{ level | round(0) | int }}%
+                (it had {{ (current | round(0) | int ~ '%') if current >= 0 else 'no value' }}).
+
+  # ===== Charge target check: ask, and fix the Ohme on the button press =====
+  - condition: template
+    value_template: >
+      {{ ohme_target != '' and car_target != '' and notify_devices | count > 0
+         and trigger_id in ['plugged', 'input_ready', 'target_changed', 'manual'] }}
+  - variables:
+      car_t: "{{ states(car_target) | float(-1) }}"
+      ohme_t: "{{ states(ohme_target) | float(-1) }}"
+      fix_action: "OHME_TARGET_{{ context.id }}"
+  - condition: template
+    value_template: "{{ car_t >= 0 and ohme_t >= 0 and (car_t - ohme_t) | abs >= 1 }}"
+  - repeat:
+      for_each: "{{ notify_devices }}"
+      sequence:
+        - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+          continue_on_error: true
+          data:
+            title: Car and Ohme charge targets differ
+            message: >
+              Car target {{ car_t | int }}%, Ohme target {{ ohme_t | int }}% —
+              {{ 'the Ohme will stop early (less range)' if car_t > ohme_t
+                 else 'the Ohme plans more than the car will take' }}.
+            data:
+              tag: ohme_target_mismatch
+              actions:
+                - action: "{{ fix_action }}"
+                  title: "Set Ohme to {{ car_t | int }}%"
+  - wait_for_trigger:
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: "{{ fix_action }}"
+    timeout: "06:00:00"
+    continue_on_timeout: false
+  - action: number.set_value
+    target:
+      entity_id: "{{ ohme_target }}"
+    data:
+      value: "{{ states(car_target) | float(car_t) | round(0) | int }}"
+    continue_on_error: true
+  - repeat:
+      for_each: "{{ notify_devices }}"
+      sequence:
+        - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+          continue_on_error: true
+          data:
+            message: clear_notification
+            data:
+              tag: ohme_target_mismatch
