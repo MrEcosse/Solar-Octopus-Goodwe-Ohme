@@ -496,7 +496,7 @@ actions:
                   entity_id: "{{ loads }}"
           - if:
               - condition: template
-                value_template: "{{ car_plugged and is_state(car_charge_mode, car_max_mode) }}"
+                value_template: "{{ car_charge_mode != '' and is_state(car_charge_mode, car_max_mode) }}"
             then:
               - action: select.select_option
                 target:
@@ -573,3 +573,26 @@ actions:
                       notification_id: octopus_power_up_5
                       title: Free electricity ended
                       message: "{{ end_message | trim }}"
+          # If the car was unplugged before the session ended, the Ohme keeps Max charge
+          # and would use it (at peak rate) next time it is plugged in. Wait for it to
+          # come back (up to a day) and set it back to smart charge then.
+          - if:
+              - condition: template
+                value_template: >
+                  {{ car_charge_mode != '' and states(car_charge_mode) in ['unavailable', 'unknown'] }}
+            then:
+              - wait_template: "{{ states(car_charge_mode) not in ['unavailable', 'unknown'] }}"
+                timeout: "24:00:00"
+                continue_on_timeout: false
+              - delay: "00:00:30"
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ is_state(car_charge_mode, car_max_mode) and not is_state(calendar_entity, 'on') }}
+                then:
+                  - action: select.select_option
+                    target:
+                      entity_id: "{{ car_charge_mode }}"
+                    data:
+                      option: "{{ car_normal_mode }}"
+                    continue_on_error: true
