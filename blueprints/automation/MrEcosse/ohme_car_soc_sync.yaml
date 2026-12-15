@@ -15,9 +15,11 @@ blueprint:
 
 
     **Charge target check (optional):** the car's own charge limit can't be changed
-    through its API, but the Ohme's can. If the two differ while the car is plugged
-    in (the Ohme stops early, or plans more than the car will take), your phones get
-    a notification with a button to set the Ohme to the car's target.
+    through its API, but the Ohme's can. While the car is plugged in: if the car's
+    target is higher, the Ohme would stop early (less range), so your phones get a
+    notification with a button to raise the Ohme to match; if the car's target is
+    lower, the car stops at its own limit anyway, so you get a note to raise it in
+    the car's app if you wanted more.
   domain: automation
   source_url: https://github.com/MrEcosse/Solar-Octopus-Goodwe-Ohme/blob/main/blueprints/automation/MrEcosse/ohme_car_soc_sync.yaml
   homeassistant:
@@ -220,17 +222,35 @@ actions:
       fix_action: "OHME_TARGET_{{ context.id }}"
   - condition: template
     value_template: "{{ car_t >= 0 and ohme_t >= 0 and (car_t - ohme_t) | abs >= 1 }}"
+  # Car target lower: the car stops at its own limit, nothing to fix on the Ohme
+  - if:
+      - condition: template
+        value_template: "{{ car_t < ohme_t }}"
+    then:
+      - repeat:
+          for_each: "{{ notify_devices }}"
+          sequence:
+            - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+              continue_on_error: true
+              data:
+                title: Car charge target is lower than the Ohme's
+                message: >
+                  The car will stop at {{ car_t | int }}% (Ohme target {{ ohme_t | int }}%).
+                  If you want more range, raise the charge target in the car's app.
+                data:
+                  tag: ohme_target_mismatch
+      - stop: Car target below the Ohme target — car app note sent
+  # Car target higher: the Ohme would stop early — offer to raise it
   - repeat:
       for_each: "{{ notify_devices }}"
       sequence:
         - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
           continue_on_error: true
           data:
-            title: Car and Ohme charge targets differ
+            title: Ohme will stop before the car's target
             message: >
-              Car target {{ car_t | int }}%, Ohme target {{ ohme_t | int }}% —
-              {{ 'the Ohme will stop early (less range)' if car_t > ohme_t
-                 else 'the Ohme plans more than the car will take' }}.
+              Car target {{ car_t | int }}%, Ohme target {{ ohme_t | int }}% — the
+              Ohme will stop early, leaving less range.
             data:
               tag: ohme_target_mismatch
               actions:
