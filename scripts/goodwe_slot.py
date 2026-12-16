@@ -26,6 +26,7 @@ No third-party packages needed.
 import argparse
 import json
 import socket
+import time
 import sys
 
 PORT = 8899
@@ -45,11 +46,16 @@ def valid(resp: bytes) -> bool:
     )
 
 
-def send(host: str, data: bytes, ctrl: int, func: int, retries: int = 4) -> bytes:
+def send(host: str, data: bytes, ctrl: int, func: int, retries: int = 6) -> bytes:
+    # The inverter also answers Home Assistant's own polling on this port and can be
+    # slow or busy for a few seconds: retry with a longer wait (up to ~20 s per frame,
+    # keeping a whole run well inside shell_command's 60 s limit).
     want = (ctrl, func | 0x80)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.settimeout(2)
-        for _ in range(retries):
+        s.settimeout(3)
+        for attempt in range(retries):
+            if attempt:
+                time.sleep(0.5)
             s.sendto(data, (host, PORT))
             try:
                 while True:

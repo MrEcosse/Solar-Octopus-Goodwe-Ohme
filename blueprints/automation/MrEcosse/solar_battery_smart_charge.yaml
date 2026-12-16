@@ -1033,25 +1033,43 @@ actions:
               - condition: template
                 value_template: "{{ use_window and not dry_run and slot.set }}"
             then:
-              - action: "{{ window_action | trim }}"
-                data:
-                  action: "charge {{ slot.start }} {{ slot.end }} {{ slot.power }}"
-                response_variable: slot_result
-                continue_on_error: true
-              - if:
-                  - condition: template
-                    value_template: >
-                      {{ slot_result is not defined
-                         or '"ok": true' not in (slot_result.stdout | default('')) }}
-                then:
-                  - action: persistent_notification.create
-                    data:
-                      notification_id: battery_smart_charge_window
-                      title: Battery smart charge — charge window not set
-                      message: >
-                        Couldn't write the charge window with {{ window_action }}:
-                        {{ slot_result.stdout | default('no response') if slot_result is defined else 'no response' }}
-                        {{ slot_result.stderr | default('') if slot_result is defined else '' }}
+              # Retry: the inverter can be unreachable for a few minutes (Wi-Fi, a
+              # restart after the last save). Up to 5 tries, 3 minutes apart; the
+              # window still ends at the same time, so a late start just charges faster.
+              - repeat:
+                  sequence:
+                    - action: "{{ window_action | trim }}"
+                      data:
+                        action: >
+                          charge {{ slot.start if repeat.first else now().strftime('%H:%M') }}
+                          {{ slot.end }} {{ slot.power if repeat.first else
+                            [ (slot.power * 1.15) | round(0, 'ceil') | int, 100 ] | min }}
+                      response_variable: slot_result
+                      continue_on_error: true
+                    - variables:
+                        slot_ok: >
+                          {{ slot_result is defined
+                             and '"ok": true' in (slot_result.stdout | default('')) }}
+                    - if:
+                        - condition: template
+                          value_template: "{{ not slot_ok and repeat.index >= 5 }}"
+                      then:
+                        - action: persistent_notification.create
+                          data:
+                            notification_id: battery_smart_charge_window
+                            title: Battery smart charge — charge window not set
+                            message: >
+                              Couldn't write the charge window with {{ window_action }}
+                              after 5 tries (15 minutes):
+                              {{ slot_result.stdout | default('no response') if slot_result is defined else 'no response' }}
+                              The inverter may be offline — check it, or set the window by
+                              hand with {{ window_action }} (action: charge {{ slot.end }}).
+                    - if:
+                        - condition: template
+                          value_template: "{{ not slot_ok and repeat.index < 5 }}"
+                      then:
+                        - delay: "00:03:00"
+                  until: "{{ slot_ok or repeat.index >= 5 }}"
           - action: persistent_notification.create
             data:
               notification_id: battery_smart_charge
