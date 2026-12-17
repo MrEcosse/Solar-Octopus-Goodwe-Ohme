@@ -316,21 +316,21 @@ variables:
   saving_year: !input saving_year
   battery_inverter: !input battery_inverter
   inv: >
-    {% set ents = device_entities(battery_inverter) %}
-    {% set ns = namespace(r={}) %}
-    {% for key, pat in [('soc', 'battery_state_of_charge'), ('volt', 'battery_voltage'),
-                        ('dis', 'battery_discharge_limit')] %}
-      {% set found = ents | select('match', 'sensor\\..*' ~ pat) | list %}
-      {% if found | count == 0 %}
-        {% set words = pat | replace('_', ' ') %}
-        {% set f = namespace(l=[]) %}
-        {% for e in ents | select('match', 'sensor\\.') %}
-          {% if words in (state_attr(e, 'friendly_name') or '') | lower %}{% set f.l = f.l + [e] %}{% endif %}
-        {% endfor %}
-        {% set found = f.l %}
-      {% endif %}
-      {% set ns.r = dict(ns.r, **{key: found[0] if found else ''}) %}
-    {% endfor %}
+    {%- set ents = device_entities(battery_inverter) -%}
+    {%- set ns = namespace(r={}) -%}
+    {%- for key, pat in [('soc', 'battery_state_of_charge'), ('volt', 'battery_voltage'),
+                        ('dis', 'battery_discharge_limit')] -%}
+      {%- set found = ents | select('match', 'sensor\\..*' ~ pat) | list -%}
+      {%- if found | count == 0 -%}
+        {%- set words = pat | replace('_', ' ') -%}
+        {%- set f = namespace(l=[]) -%}
+        {%- for e in ents | select('match', 'sensor\\.') -%}
+          {%- if words in (state_attr(e, 'friendly_name') or '') | lower -%}{%- set f.l = f.l + [e] -%}{%- endif -%}
+        {%- endfor -%}
+        {%- set found = f.l -%}
+      {%- endif -%}
+      {%- set ns.r = dict(ns.r, **{key: found[0] if found else ''}) -%}
+    {%- endfor -%}
     {{ ns.r }}
   battery_soc: "{{ inv.soc }}"
   normal_dod: !input normal_dod
@@ -347,15 +347,15 @@ variables:
   avoidable_peak: !input avoidable_peak
   # role of each sensor: +1 / -1 adds to or takes from house use; cost/comp are money
   roles: >
-    {% set ns = namespace(d={}) %}
-    {% for e in grid_import %}{% set ns.d = dict(ns.d, **{e: 'imp'}) %}{% endfor %}
-    {% for e in solar_energy %}{% set ns.d = dict(ns.d, **{e: 'sol'}) %}{% endfor %}
-    {% for e in battery_out %}{% set ns.d = dict(ns.d, **{e: 'bout'}) %}{% endfor %}
-    {% for e in grid_export %}{% set ns.d = dict(ns.d, **{e: 'exp'}) %}{% endfor %}
-    {% for e in battery_in %}{% set ns.d = dict(ns.d, **{e: 'bin'}) %}{% endfor %}
-    {% for e in import_cost %}{% set ns.d = dict(ns.d, **{e: 'cost'}) %}{% endfor %}
-    {% for e in export_compensation %}{% set ns.d = dict(ns.d, **{e: 'comp'}) %}{% endfor %}
-    {% for e in diverted_energy %}{% set ns.d = dict(ns.d, **{e: 'div'}) %}{% endfor %}
+    {%- set ns = namespace(d={}) -%}
+    {%- for e in grid_import -%}{%- set ns.d = dict(ns.d, **{e: 'imp'}) -%}{%- endfor -%}
+    {%- for e in solar_energy -%}{%- set ns.d = dict(ns.d, **{e: 'sol'}) -%}{%- endfor -%}
+    {%- for e in battery_out -%}{%- set ns.d = dict(ns.d, **{e: 'bout'}) -%}{%- endfor -%}
+    {%- for e in grid_export -%}{%- set ns.d = dict(ns.d, **{e: 'exp'}) -%}{%- endfor -%}
+    {%- for e in battery_in -%}{%- set ns.d = dict(ns.d, **{e: 'bin'}) -%}{%- endfor -%}
+    {%- for e in import_cost -%}{%- set ns.d = dict(ns.d, **{e: 'cost'}) -%}{%- endfor -%}
+    {%- for e in export_compensation -%}{%- set ns.d = dict(ns.d, **{e: 'comp'}) -%}{%- endfor -%}
+    {%- for e in diverted_energy -%}{%- set ns.d = dict(ns.d, **{e: 'div'}) -%}{%- endfor -%}
     {{ ns.d }}
   today_start: "{{ today_at('00:00').isoformat() }}"
 
@@ -375,35 +375,35 @@ actions:
   - variables:
       # Per-day totals, keyed by date
       days: >
-        {% set ns = namespace(d={}) %}
-        {% for sid, role in roles.items() %}
-          {% for row in st.statistics.get(sid, []) %}
-            {% set day = as_local(as_datetime(row.start) if row.start is string else row.start).strftime('%Y-%m-%d') %}
-            {% set cur = ns.d.get(day, {'imp': 0, 'sol': 0, 'bout': 0, 'exp': 0, 'bin': 0, 'cost': 0, 'comp': 0, 'div': 0}) %}
-            {% set cur = dict(cur, **{role: cur[role] + (row.change | float(0))}) %}
-            {% set ns.d = dict(ns.d, **{day: cur}) %}
-          {% endfor %}
-        {% endfor %}
+        {%- set ns = namespace(d={}) -%}
+        {%- for sid, role in roles.items() -%}
+          {%- for row in st.statistics.get(sid, []) -%}
+            {%- set day = as_local(as_datetime(row.start) if row.start is string else row.start).strftime('%Y-%m-%d') -%}
+            {%- set cur = ns.d.get(day, {'imp': 0, 'sol': 0, 'bout': 0, 'exp': 0, 'bin': 0, 'cost': 0, 'comp': 0, 'div': 0}) -%}
+            {%- set cur = dict(cur, **{role: cur[role] + (row.change | float(0))}) -%}
+            {%- set ns.d = dict(ns.d, **{day: cur}) -%}
+          {%- endfor -%}
+        {%- endfor -%}
         {{ ns.d }}
       report: >
-        {% set rate = standard_rate / 100 %}
-        {% set dates = days.keys() | list | sort(reverse=true) %}
-        {% set out = namespace(r={}) %}
-        {% for label, n in [('day', 1), ('week', 7), ('month', 30), ('year', 365)] %}
-          {% set ns = namespace(house=0, imp=0, sol=0, exp=0, div=0, base=0, actual=0, days=0) %}
-          {% for d in dates[:n] %}
-            {% set v = days[d] %}
-            {% set house = [v.imp + v.sol + v.bout - v.exp - v.bin - v.div, 0] | max %}
-            {% set ns.div = ns.div + v.div %}
-            {% set ns.house = ns.house + house %}
-            {% set ns.imp = ns.imp + v.imp %}
-            {% set ns.sol = ns.sol + v.sol %}
-            {% set ns.exp = ns.exp + v.exp %}
-            {% set ns.base = ns.base + house * rate %}
-            {% set ns.actual = ns.actual + v.cost - v.comp - v.div * diverted_value / 100 %}
-            {% set ns.days = ns.days + 1 %}
-          {% endfor %}
-          {% set out.r = dict(out.r, **{label: {
+        {%- set rate = standard_rate / 100 -%}
+        {%- set dates = days.keys() | list | sort(reverse=true) -%}
+        {%- set out = namespace(r={}) -%}
+        {%- for label, n in [('day', 1), ('week', 7), ('month', 30), ('year', 365)] -%}
+          {%- set ns = namespace(house=0, imp=0, sol=0, exp=0, div=0, base=0, actual=0, days=0) -%}
+          {%- for d in dates[:n] -%}
+            {%- set v = days[d] -%}
+            {%- set house = [v.imp + v.sol + v.bout - v.exp - v.bin - v.div, 0] | max -%}
+            {%- set ns.div = ns.div + v.div -%}
+            {%- set ns.house = ns.house + house -%}
+            {%- set ns.imp = ns.imp + v.imp -%}
+            {%- set ns.sol = ns.sol + v.sol -%}
+            {%- set ns.exp = ns.exp + v.exp -%}
+            {%- set ns.base = ns.base + house * rate -%}
+            {%- set ns.actual = ns.actual + v.cost - v.comp - v.div * diverted_value / 100 -%}
+            {%- set ns.days = ns.days + 1 -%}
+          {%- endfor -%}
+          {%- set out.r = dict(out.r, **{label: {
               'days': ns.days,
               'house': ns.house | round(1),
               'import': ns.imp | round(1),
@@ -413,8 +413,8 @@ actions:
               'would_cost': ns.base | round(2),
               'cost': ns.actual | round(2),
               'saving': (ns.base - ns.actual) | round(2),
-              'self_suff': ((1 - ns.imp / ns.house) * 100) | round(0) | int if ns.house > 0 else 0}}) %}
-        {% endfor %}
+              'self_suff': ((1 - ns.imp / ns.house) * 100) | round(0) | int if ns.house > 0 else 0}}) -%}
+        {%- endfor -%}
         {{ out.r }}
 
   # ---- Hourly data for the last 30 days: import, cost and battery SOC ----
@@ -437,96 +437,96 @@ actions:
 
   - variables:
       storage: >
-        {# older setups picked a helper entity here #}
-        {% set d = normal_dod | float(0) if normal_dod is number else states(normal_dod) | float(80) %}
-        {% set reserve = 100 - (d if d > 0 else 80) %}
-        {% set ns = namespace(imp={}, cost={}, soc={}) %}
-        {% for sid in grid_import %}{% for r in hourly.statistics.get(sid, []) %}
-          {% set k = r.start | string %}
-          {% set ns.imp = dict(ns.imp, **{k: ns.imp.get(k, 0) + (r.change | float(0))}) %}
-        {% endfor %}{% endfor %}
-        {% for sid in import_cost %}{% for r in hourly.statistics.get(sid, []) %}
-          {% set k = r.start | string %}
-          {% set ns.cost = dict(ns.cost, **{k: ns.cost.get(k, 0) + (r.change | float(0))}) %}
-        {% endfor %}{% endfor %}
-        {% for r in hourly.statistics.get(battery_soc, []) %}
-          {% if r.min is defined and r.min is not none %}
-            {% set ns.soc = dict(ns.soc, **{r.start | string: r.min | float}) %}
-          {% endif %}
-        {% endfor %}
-        {# Most the battery can supply in an hour: BMS discharge limit × voltage,
-           capped at the inverter rating (from the GoodWe model name, e.g. GW5000S-BP) #}
-        {% set n = (device_attr(battery_inverter, 'model') or '') | regex_findall('GW(\\d{4,5})') %}
-        {% set inv_kw = (n[0] | int / 1000) if n else 5 %}
-        {% set vs = hourly.statistics.get(battery_voltage, []) | map(attribute='mean') | select('number') | list %}
-        {% set dl = hourly.statistics.get(battery_discharge_limit, []) | map(attribute='max') | select('number') | list %}
-        {% set v = (vs | sum / vs | count) if vs | count > 0 else 0 %}
-        {% set dis_kw = [inv_kw, v * (dl | max) / 1000] | min if v > 0 and dl | count > 0 and dl | max > 0 else inv_kw %}
-        {# Peak threshold: midway between the lowest and highest Octopus rate seen
-           (e.g. 7p and 36p → 21.5p); 15p if the rate sensor has no history #}
-        {% set rates = hourly.statistics.get(rate_sensor, []) | map(attribute='mean') | select('number') | list %}
-        {% set peak_threshold = ((rates | min + rates | max) / 2 * 100) if rates | count > 0 and rates | max > rates | min else 15 %}
-        {% set a = namespace(by_day={}, pk_kwh=0, pk_cost=0, ch_kwh=0, ch_cost=0, empty_kwh=0) %}
-        {% for k, kwh in ns.imp.items() %}
-          {% set c = ns.cost.get(k, 0) %}
-          {% if kwh > 0.05 %}
-            {% if c / kwh > peak_threshold / 100 %}
-              {% set a.pk_kwh = a.pk_kwh + kwh %}{% set a.pk_cost = a.pk_cost + c %}
-              {% if ns.soc.get(k, 100) <= reserve + 2 %}
-                {% set day = as_local(as_datetime(k)).strftime('%Y-%m-%d') %}
-                {# only the part a battery could have supplied in that hour #}
-                {% set coverable = [kwh, dis_kw] | min %}
-                {% set a.by_day = dict(a.by_day, **{day: a.by_day.get(day, 0) + coverable}) %}
-                {% set a.empty_kwh = a.empty_kwh + coverable %}
-              {% endif %}
-            {% else %}
-              {% set a.ch_kwh = a.ch_kwh + kwh %}{% set a.ch_cost = a.ch_cost + c %}
-            {% endif %}
-          {% endif %}
-        {% endfor %}
-        {% set ndays = ([ns.imp | count / 24, 1] | max) | round(0) %}
-        {% set peak_p = a.pk_cost / a.pk_kwh if a.pk_kwh > 0 else 0 %}
-        {% set cheap_p = a.ch_cost / a.ch_kwh if a.ch_kwh > 0 else 0 %}
-        {% set usable_frac = (100 - reserve) / 100 %}
-        {# Export rate: stored solar costs the export payment you give up #}
-        {% set e = namespace(kwh=0, gbp=0) %}
-        {% for d in (days.keys() | list | sort(reverse=true))[:ndays | int] %}
-          {% set e.kwh = e.kwh + days[d].exp %}{% set e.gbp = e.gbp + days[d].comp %}
-        {% endfor %}
-        {% set export_p = e.gbp / e.kwh if e.kwh > 0 else 0 %}
-        {% set out = namespace(opts=[]) %}
-        {% for extra in [2.5, 5, 7.5, 10] %}
-          {% set o = namespace(kwh=0) %}
-          {% set o = namespace(kwh=0, gbp=0) %}
-          {% for d, v in a.by_day.items() %}
-            {% set covered = [v, extra] | min %}
-            {% set needed_in = covered / rt_eff %}
-            {# fill from whichever is cheaper: exported solar (lost export payment,
-               limited to that day's export) or the cheap rate #}
-            {% if export_p < cheap_p %}
-              {% set from_solar = [needed_in, days.get(d, {}).get('exp', 0)] | min %}
-            {% else %}
-              {% set from_solar = 0 %}
-            {% endif %}
-            {% set charge_cost = from_solar * export_p + (needed_in - from_solar) * cheap_p %}
-            {% set o.kwh = o.kwh + covered %}
-            {% set o.gbp = o.gbp + covered * peak_p - charge_cost %}
-          {% endfor %}
-          {% set saving = o.gbp %}
-          {% set yearly = saving * 365 / ndays %}
-          {% set cost = extra / usable_frac * battery_price %}
-          {% set out.opts = out.opts + [{'extra': extra, 'kwh': o.kwh | round(1),
+        {#- older setups picked a helper entity here -#}
+        {%- set d = normal_dod | float(0) if normal_dod is number else states(normal_dod) | float(80) -%}
+        {%- set reserve = 100 - (d if d > 0 else 80) -%}
+        {%- set ns = namespace(imp={}, cost={}, soc={}) -%}
+        {%- for sid in grid_import -%}{%- for r in hourly.statistics.get(sid, []) -%}
+          {%- set k = r.start | string -%}
+          {%- set ns.imp = dict(ns.imp, **{k: ns.imp.get(k, 0) + (r.change | float(0))}) -%}
+        {%- endfor -%}{%- endfor -%}
+        {%- for sid in import_cost -%}{%- for r in hourly.statistics.get(sid, []) -%}
+          {%- set k = r.start | string -%}
+          {%- set ns.cost = dict(ns.cost, **{k: ns.cost.get(k, 0) + (r.change | float(0))}) -%}
+        {%- endfor -%}{%- endfor -%}
+        {%- for r in hourly.statistics.get(battery_soc, []) -%}
+          {%- if r.min is defined and r.min is not none -%}
+            {%- set ns.soc = dict(ns.soc, **{r.start | string: r.min | float}) -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {#- Most the battery can supply in an hour: BMS discharge limit × voltage,
+           capped at the inverter rating (from the GoodWe model name, e.g. GW5000S-BP) -#}
+        {%- set n = (device_attr(battery_inverter, 'model') or '') | regex_findall('GW(\\d{4,5})') -%}
+        {%- set inv_kw = (n[0] | int / 1000) if n else 5 -%}
+        {%- set vs = hourly.statistics.get(battery_voltage, []) | map(attribute='mean') | select('number') | list -%}
+        {%- set dl = hourly.statistics.get(battery_discharge_limit, []) | map(attribute='max') | select('number') | list -%}
+        {%- set v = (vs | sum / vs | count) if vs | count > 0 else 0 -%}
+        {%- set dis_kw = [inv_kw, v * (dl | max) / 1000] | min if v > 0 and dl | count > 0 and dl | max > 0 else inv_kw -%}
+        {#- Peak threshold: midway between the lowest and highest Octopus rate seen
+           (e.g. 7p and 36p → 21.5p); 15p if the rate sensor has no history -#}
+        {%- set rates = hourly.statistics.get(rate_sensor, []) | map(attribute='mean') | select('number') | list -%}
+        {%- set peak_threshold = ((rates | min + rates | max) / 2 * 100) if rates | count > 0 and rates | max > rates | min else 15 -%}
+        {%- set a = namespace(by_day={}, pk_kwh=0, pk_cost=0, ch_kwh=0, ch_cost=0, empty_kwh=0) -%}
+        {%- for k, kwh in ns.imp.items() -%}
+          {%- set c = ns.cost.get(k, 0) -%}
+          {%- if kwh > 0.05 -%}
+            {%- if c / kwh > peak_threshold / 100 -%}
+              {%- set a.pk_kwh = a.pk_kwh + kwh -%}{%- set a.pk_cost = a.pk_cost + c -%}
+              {%- if ns.soc.get(k, 100) <= reserve + 2 -%}
+                {%- set day = as_local(as_datetime(k)).strftime('%Y-%m-%d') -%}
+                {#- only the part a battery could have supplied in that hour -#}
+                {%- set coverable = [kwh, dis_kw] | min -%}
+                {%- set a.by_day = dict(a.by_day, **{day: a.by_day.get(day, 0) + coverable}) -%}
+                {%- set a.empty_kwh = a.empty_kwh + coverable -%}
+              {%- endif -%}
+            {%- else -%}
+              {%- set a.ch_kwh = a.ch_kwh + kwh -%}{%- set a.ch_cost = a.ch_cost + c -%}
+            {%- endif -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- set ndays = ([ns.imp | count / 24, 1] | max) | round(0) -%}
+        {%- set peak_p = a.pk_cost / a.pk_kwh if a.pk_kwh > 0 else 0 -%}
+        {%- set cheap_p = a.ch_cost / a.ch_kwh if a.ch_kwh > 0 else 0 -%}
+        {%- set usable_frac = (100 - reserve) / 100 -%}
+        {#- Export rate: stored solar costs the export payment you give up -#}
+        {%- set e = namespace(kwh=0, gbp=0) -%}
+        {%- for d in (days.keys() | list | sort(reverse=true))[:ndays | int] -%}
+          {%- set e.kwh = e.kwh + days[d].exp -%}{%- set e.gbp = e.gbp + days[d].comp -%}
+        {%- endfor -%}
+        {%- set export_p = e.gbp / e.kwh if e.kwh > 0 else 0 -%}
+        {%- set out = namespace(opts=[]) -%}
+        {%- for extra in [2.5, 5, 7.5, 10] -%}
+          {%- set o = namespace(kwh=0) -%}
+          {%- set o = namespace(kwh=0, gbp=0) -%}
+          {%- for d, v in a.by_day.items() -%}
+            {%- set covered = [v, extra] | min -%}
+            {%- set needed_in = covered / rt_eff -%}
+            {#- fill from whichever is cheaper: exported solar (lost export payment,
+               limited to that day's export) or the cheap rate -#}
+            {%- if export_p < cheap_p -%}
+              {%- set from_solar = [needed_in, days.get(d, {}).get('exp', 0)] | min -%}
+            {%- else -%}
+              {%- set from_solar = 0 -%}
+            {%- endif -%}
+            {%- set charge_cost = from_solar * export_p + (needed_in - from_solar) * cheap_p -%}
+            {%- set o.kwh = o.kwh + covered -%}
+            {%- set o.gbp = o.gbp + covered * peak_p - charge_cost -%}
+          {%- endfor -%}
+          {%- set saving = o.gbp -%}
+          {%- set yearly = saving * 365 / ndays -%}
+          {%- set cost = extra / usable_frac * battery_price -%}
+          {%- set out.opts = out.opts + [{'extra': extra, 'kwh': o.kwh | round(1),
               'yearly': yearly | round(0) | int, 'cost': cost | round(0) | int,
-              'payback': (cost / yearly) | round(1) if yearly > 0 else none}] %}
-        {% endfor %}
-        {# Days that could have been 100% solar: exported enough to cover all imports #}
-        {% set s = namespace(n=0, need=[]) %}
-        {% for d in (days.keys() | list | sort(reverse=true))[:ndays | int] %}
-          {% set v = days[d] %}
-          {% if v.imp > 0 and v.exp * rt_eff >= v.imp %}
-            {% set s.n = s.n + 1 %}{% set s.need = s.need + [v.imp] %}
-          {% endif %}
-        {% endfor %}
+              'payback': (cost / yearly) | round(1) if yearly > 0 else none}] -%}
+        {%- endfor -%}
+        {#- Days that could have been 100% solar: exported enough to cover all imports -#}
+        {%- set s = namespace(n=0, need=[]) -%}
+        {%- for d in (days.keys() | list | sort(reverse=true))[:ndays | int] -%}
+          {%- set v = days[d] -%}
+          {%- if v.imp > 0 and v.exp * rt_eff >= v.imp -%}
+            {%- set s.n = s.n + 1 -%}{%- set s.need = s.need + [v.imp] -%}
+          {%- endif -%}
+        {%- endfor -%}
         {{ {'days': ndays | int, 'reserve': reserve | round(0) | int,
             'peak_kwh': a.pk_kwh | round(1), 'empty_kwh': a.empty_kwh | round(1),
             'empty_days': a.by_day | count,
