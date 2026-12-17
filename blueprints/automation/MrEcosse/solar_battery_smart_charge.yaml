@@ -538,6 +538,12 @@ triggers:
   - trigger: homeassistant
     event: start
     id: restart
+  # Safety net: 20 minutes into off-peak, check tonight's plan actually ran
+  - trigger: template
+    value_template: >
+      {{ is_state(t_off_peak, 'on') and states[t_off_peak] is not none
+         and (now() - states[t_off_peak].last_changed).total_seconds() >= 1200 }}
+    id: plan_check
   # Daytime car slots: re-check every 15 minutes while the car charges outside
   # off-peak (extends a rolling window). Only fires then, so traces aren't flooded.
   - trigger: template
@@ -1332,3 +1338,60 @@ actions:
               entity_id: "{{ dod_on_grid }}"
             data:
               value: "{{ normal_dod }}"
+
+  # ===== Safety net: if tonight's plan didn't complete, charge to full anyway =====
+  # The plan records tonight's target in the target helper; if that wasn't written
+  # since off-peak started, something failed before it (see the automation's traces).
+  - if:
+      - condition: template
+        value_template: >
+          {% set rep = states[target_soc_helper].last_reported if states[target_soc_helper] is not none else none %}
+          {{ trigger.id == 'plan_check' and not dry_run and control_charging
+             and states[off_peak] is not none
+             and (rep is none or rep < states[off_peak].last_changed)
+             and states(battery_soc) | float(100) < 100 }}
+    then:
+      - action: input_number.set_value
+        target:
+          entity_id: "{{ target_soc_helper }}"
+        data:
+          value: 100
+      - if:
+          - condition: template
+            value_template: "{{ use_window }}"
+        then:
+          - repeat:
+              sequence:
+                - action: "{{ window_action | trim }}"
+                  data:
+                    action: >
+                      charge {{ now().strftime('%H:%M') }}
+                      {{ as_local(as_datetime(state_attr(off_peak, 'current_end'))).strftime('%H:%M')
+                         if state_attr(off_peak, 'current_end') else '05:30' }} 60
+                  response_variable: fb_result
+                  continue_on_error: true
+                - variables:
+                    fb_ok: "{{ fb_result is defined and '\"ok\": true' in (fb_result.stdout | default('')) }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ not fb_ok and repeat.index < 5 }}"
+                  then:
+                    - delay: "00:03:00"
+              until: "{{ fb_ok or repeat.index >= 5 }}"
+        else:
+          - action: select.select_option
+            target:
+              entity_id: "{{ operation_mode }}"
+            data:
+              option: >
+                {{ 'eco_charge' if 'eco_charge' in (state_attr(operation_mode, 'options') or [])
+                   else 'eco' }}
+            continue_on_error: true
+      - action: persistent_notification.create
+        data:
+          notification_id: battery_smart_charge_safety
+          title: Battery smart charge — plan failed, charging to full
+          message: >
+            Tonight's plan didn't complete (see this automation's traces around the start
+            of off-peak), so the battery is charging to 100% as a fallback
+            (now {{ states(battery_soc) }}%). It stops at 100% as usual.

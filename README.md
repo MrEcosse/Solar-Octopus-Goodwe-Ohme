@@ -36,6 +36,7 @@ Then overnight:
 - The battery is **held** (no discharge) using the depth-of-discharge floor, so the house runs on cheap grid power.
 - **Charging:** with the charge window script (GoodWe ES/BP, see below) the battery charges from now to the end of off-peak at just the power needed to reach the target, and the window is cleared when it gets there. Without it, the inverter is switched to Eco charge late enough to finish before off-peak ends.
 - When off-peak ends the battery returns to your normal depth of discharge.
+- **Safety net:** 20 minutes into off-peak it checks that the plan actually ran (it records the target). If it didn't — e.g. an error — the battery charges to 100% anyway and you get a notification.
 
 The nightly notification also looks back at the day just ending: last night's target and the level reached by the end of off-peak, expected v actual house use, forecast v actual solar, and when (if) the battery reached its reserve and how much was then bought at peak.
 
